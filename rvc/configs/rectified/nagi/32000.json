@@ -95,7 +95,8 @@
             8000,
             10000,
             12000
-        ]
+        ],
+        "mel_f0": true
     },
     "discriminator": {
         "periods": [

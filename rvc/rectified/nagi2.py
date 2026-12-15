@@ -22,15 +22,14 @@ coarse noise cannot make, its audio path still linear in the audio.
   Under 3 kHz the mel resolves the harmonics, and read at fixed centres the
   comb falls between them: on EARS the harmonics' levels were 24-35% further
   from it (most on high voices), and its offset moved with the pitch.
-- ``mel_f0``: the pitch, within 4%, at which the harmonics best meet the
-  mel's comb under 4 kHz (the nearer ones weighing more), median over five
-  frames. Nagi's harmonics sit at exact multiples of the f0 it is given: an
-  f0 one or two percent off (RMVPE's was, against the fundamental's own,
-  by 1.5-3% on EARS) puts the upper ones beside the mel's peaks, which no
-  filter can mend. In copy-synthesis, Nagi's voiced frames' mel error fell
-  0.290 -> 0.260 on laughter and crying, 0.306 -> 0.295 on high voices, and
-  1-2% on every other category; an f0 taken from the audio itself would
-  bring it to 0.249 and 0.281.
+- ``mel_f0`` (Nagi has it too): an f0 the mel's comb under 4 kHz shows to be
+  over 1% off is moved onto it, up to 4%; a nearer one is kept. The harmonics
+  sit at exact multiples of the f0 given: one a few percent off (RMVPE's was,
+  against the fundamental's own, by 1.5-3% on EARS) puts the upper ones beside
+  the mel's peaks, which no filter can mend. Moved at every frame, as it first
+  was, Nagi's voiced frames' mel error on EARS fell 0.290 -> 0.260 on laughter
+  and crying, 0.306 -> 0.295 on high voices and 1-2% elsewhere, but on clean
+  singing a right f0 took on the search's own 0.2-0.6% of jitter.
 - ``free_headroom``: per free band, a learnt raise of the free branch's
   ceiling on unvoiced frames only (none at first), where the branch fills
   in transients and whisper and was pinned at its ceiling 7 times as often.
@@ -84,11 +83,6 @@ PEAK_SHORTCUT_OFFSET = -0.4
 #: near (within 3%), with 30-35% smaller jumps where the nearest changes.
 PEAK_REACH = 0.2
 PEAK_FRAMES = 256
-#: The pitch's search, as a ratio of the f0 given, and how far up and how many
-#: harmonics are read; the median's length in frames.
-MEL_F0_SPAN, MEL_F0_STEP = 0.04, 0.0025
-MEL_F0_TOP_HZ, MEL_F0_HARMONICS = 4000.0, 40
-MEL_F0_MEDIAN = 5
 #: How far over the free branch's ceiling it may learn to go on unvoiced
 #: frames, in nepers: Nagi's free branch was at over 90% of it 7% of the
 #: time there (1% on voiced ones).
@@ -145,7 +139,7 @@ class Nagi2(Nagi):
 
     def __init__(self, *args, irregular_source=True, breath_noise=True, cycle_controls=True, peak_shortcut=True,
                  free_headroom=True, mel_f0=True, **kwargs):
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, mel_f0=mel_f0, **kwargs)
         given = inspect.signature(Nagi.__init__).bind(self, *args, **kwargs)
         given.apply_defaults()
         config = given.arguments
@@ -153,11 +147,6 @@ class Nagi2(Nagi):
         mels = torch.from_numpy(mel_frequencies(n_mels=config["num_mels"] + 2, fmin=config["mel_fmin"],
                                                 fmax=config["mel_fmax"] or config["sample_rate"] / 2)[1:-1]).double()
         self.peak_shortcut = bool(peak_shortcut)
-        self.mel_f0 = bool(mel_f0)
-        if self.mel_f0:
-            self.register_buffer("f0_mels", mels.float(), persistent=False)
-            ratios = torch.arange(1 - MEL_F0_SPAN, 1 + MEL_F0_SPAN + MEL_F0_STEP / 2, MEL_F0_STEP)
-            self.register_buffer("f0_ratios", ratios.float(), persistent=False)
         if self.peak_shortcut:
             self.register_buffer("peak_centers", centers.float(), persistent=False)
             self.register_buffer("peak_mels", mels.float(), persistent=False)
@@ -245,30 +234,6 @@ class Nagi2(Nagi):
             noises += [white * torch.cos(theta), white * torch.sin(theta)]
         breath = torch.randn_like(f0).unsqueeze(1) if self.breath_noise else None
         return torch.stack(pulses, dim=1), torch.stack(noises, dim=1), breath
-
-    def _refine_f0(self, level, f0):
-        """``f0`` [B, T] (0 unvoiced) moved, where voiced, to the ratio of it
-        whose harmonics read the most of the log mel ``level`` [B, mels, T]
-        (``MEL_F0_*``), ``PEAK_FRAMES`` frames at a time."""
-        ratio = torch.cat([self._f0_ratio(level[..., a:a + PEAK_FRAMES], f0[:, a:a + PEAK_FRAMES])
-                           for a in range(0, f0.shape[-1], PEAK_FRAMES)], dim=-1)
-        ratio = torch.where(f0 > 0, ratio, torch.ones_like(f0))
-        half = MEL_F0_MEDIAN // 2
-        ratio = F.pad(ratio.unsqueeze(1), (half, half), mode="replicate").squeeze(1)
-        return f0 * ratio.unfold(-1, MEL_F0_MEDIAN, 1).median(-1).values
-
-    def _f0_ratio(self, level, f0):
-        mels = self.f0_mels
-        harmonics = torch.arange(1, MEL_F0_HARMONICS + 1, device=f0.device, dtype=f0.dtype).view(1, 1, -1, 1)
-        hz = self.f0_ratios.view(-1, 1, 1, 1) * f0.unsqueeze(0).unsqueeze(2) * harmonics  # [R, B, K, T]
-        upper = torch.searchsorted(mels, hz.clamp(mels[0], mels[-1]).contiguous()).clamp(1, len(mels) - 1)
-        lower = upper - 1
-        t = ((hz - mels[lower]) / (mels[upper] - mels[lower])).clamp(0, 1)
-        source = level.unsqueeze(0).expand(hz.shape[0], -1, -1, -1)
-        read = torch.lerp(source.gather(2, lower), source.gather(2, upper), t)
-        weight = (hz < MEL_F0_TOP_HZ).to(read.dtype) / harmonics
-        score = (read * weight).sum(2) / weight.sum(2).clamp(min=1e-6)  # [R, B, T]
-        return self.f0_ratios[score.argmax(0)]
 
     def _peak_levels(self, level, cf0, centre):
         """The log mel ``level`` [B, mels, T] at its peaks within

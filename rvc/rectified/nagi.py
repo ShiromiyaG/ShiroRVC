@@ -52,6 +52,17 @@ LOG_GAIN_RANGE = (-14.0, 5.0)
 #: a harmonic's amplitude, and a white noise's, over the mel they give.
 PULSE_GAIN_BIAS = -1.5
 NOISE_GAIN_BIAS = -1.0
+#: The pitch's search on the mel (``mel_f0``), as a ratio of the f0 given, how
+#: far up and how many harmonics are read, the median's length in frames, and
+#: how many frames are read at a time.
+MEL_F0_SPAN, MEL_F0_STEP = 0.04, 0.0025
+MEL_F0_TOP_HZ, MEL_F0_HARMONICS = 4000.0, 40
+MEL_F0_MEDIAN = 11
+MEL_F0_FRAMES = 256
+#: How far off the f0 given has to be before it is moved, and from where it is
+#: moved all the way. On clean singing the search reads 0.2-0.6% to either side
+#: of a right f0 (10th to 90th percentile), which as a correction is jitter.
+MEL_F0_IGNORE, MEL_F0_FULL = 0.01, 0.015
 #: The scattered pulse takes over from the aligned one across this range at init.
 #: A logit the sigmoid has not saturated at: from 4 the share never moved.
 SCATTER_HZ = (3000.0, 4000.0)
@@ -200,7 +211,8 @@ class Nagi(nn.Module):
 
     The free branch has ``free_blocks`` blocks of ``free_dim`` channels at the
     control rate. ``free_bound`` scales its ceiling. ``free_keep`` [B, 1],
-    when set, mutes the branch for the items it marks false. The mel's
+    when set, mutes the branch for the items it marks false. ``mel_f0`` moves
+    an f0 clearly off the mel's harmonics onto them (``_refine_f0``). The mel's
     ``mel_fmin``, ``mel_fmax`` and normalisation are the trainer's to fill in.
     """
 
@@ -210,7 +222,7 @@ class Nagi(nn.Module):
                  noise_harmonics=6, noise_control_ratio=2, top_margin_hz=1000.0, taper_hz=1000.0, phase_classes=32,
                  scatter_drift=1.0, free_branch=True, free_dim=512, free_blocks=8, free_bound=1.0,
                  contrast_band_edges=None,
-                 mel_fmin=0.0, mel_fmax=None, mel_mean=0.0, mel_std=1.0):
+                 mel_fmin=0.0, mel_fmax=None, mel_mean=0.0, mel_std=1.0, mel_f0=True):
         super().__init__()
         if hop_length % (control_ratio * noise_control_ratio):
             raise ValueError(
@@ -235,6 +247,13 @@ class Nagi(nn.Module):
         self.pulse_top = self.sample_rate / 2 - float(top_margin_hz)
         self.free_keep = None
         self.lock_level = self.lock_turns = None
+
+        self.mel_f0 = bool(mel_f0)
+        if self.mel_f0:
+            f0_mels = mel_frequencies(n_mels=num_mels + 2, fmin=mel_fmin, fmax=mel_fmax or sample_rate / 2)[1:-1]
+            self.register_buffer("f0_mels", torch.from_numpy(f0_mels).float(), persistent=False)
+            ratios = torch.arange(1 - MEL_F0_SPAN, 1 + MEL_F0_SPAN + MEL_F0_STEP / 2, MEL_F0_STEP)
+            self.register_buffer("f0_ratios", ratios.float(), persistent=False)
 
         self.contrast = BandContrast(sample_rate, hop_length, contrast_band_edges) if contrast_band_edges else None
         contrast_inputs = self.contrast.bands + 1 if self.contrast is not None else 0
@@ -339,6 +358,42 @@ class Nagi(nn.Module):
     def measure_contrast(self, audio, f0):
         """The ``contrast`` input from the audio itself ([B, 1, T] or [B, T])."""
         return known_contrast(self.contrast(audio, f0) / CONTRAST_SCALE)
+
+    def _refine_f0(self, level, f0):
+        """``f0`` [B, T] (0 unvoiced) moved, where voiced, towards the ratio of
+        it whose harmonics read the most of the log mel ``level`` [B, mels, T],
+        median over ``MEL_F0_MEDIAN`` frames: not at all under
+        ``MEL_F0_IGNORE`` off, all the way from ``MEL_F0_FULL`` on and in
+        proportion between them, so no step where it sets in."""
+        ratio = torch.cat([self._f0_ratio(level[..., a:a + MEL_F0_FRAMES], f0[:, a:a + MEL_F0_FRAMES])
+                           for a in range(0, f0.shape[-1], MEL_F0_FRAMES)], dim=-1)
+        ratio = torch.where(f0 > 0, ratio, torch.ones_like(f0))
+        half = MEL_F0_MEDIAN // 2
+        ratio = F.pad(ratio.unsqueeze(1), (half, half), mode="replicate").squeeze(1)
+        off = ratio.unfold(-1, MEL_F0_MEDIAN, 1).median(-1).values - 1
+        share = ((off.abs() - MEL_F0_IGNORE) / (MEL_F0_FULL - MEL_F0_IGNORE)).clamp(0, 1)
+        return f0 * (1 + share * off)
+
+    def _f0_ratio(self, level, f0):
+        """Per frame the best ratio, between the grid's by a parabola through
+        the best one's score and its neighbours'."""
+        mels = self.f0_mels
+        harmonics = torch.arange(1, MEL_F0_HARMONICS + 1, device=f0.device, dtype=f0.dtype).view(1, 1, -1, 1)
+        hz = self.f0_ratios.view(-1, 1, 1, 1) * f0.unsqueeze(0).unsqueeze(2) * harmonics  # [R, B, K, T]
+        upper = torch.searchsorted(mels, hz.clamp(mels[0], mels[-1]).contiguous()).clamp(1, len(mels) - 1)
+        lower = upper - 1
+        t = ((hz - mels[lower]) / (mels[upper] - mels[lower])).clamp(0, 1)
+        source = level.unsqueeze(0).expand(hz.shape[0], -1, -1, -1)
+        read = torch.lerp(source.gather(2, lower), source.gather(2, upper), t)
+        weight = (hz < MEL_F0_TOP_HZ).to(read.dtype) / harmonics
+        score = (read * weight).sum(2) / weight.sum(2).clamp(min=1e-6)  # [R, B, T]
+        best = score.argmax(0, keepdim=True)
+        middle = best.clamp(1, len(score) - 2)
+        below, at, above = (score.gather(0, middle + step) for step in (-1, 0, 1))
+        offset = (0.5 * (below - above) / (below - 2 * at + above).clamp(max=-1e-6)).clamp(-0.5, 0.5)
+        # At either end of the grid there is no neighbour to fit.
+        offset = torch.where(best == middle, offset, 0.0)
+        return (self.f0_ratios[best] + offset * MEL_F0_STEP).squeeze(0)
 
     def _sources(self, cf0, samples, target=None):
         """The pulses [B, 2, T] and the noises [B, 1 + 2 * noise_harmonics, T]:
@@ -543,6 +598,9 @@ class Nagi(nn.Module):
         a loss on the waveform needs. ``return_harmonic`` also returns the
         filtered pulses alone [B, 1, T]."""
         f0 = f0.float()
+        if self.mel_f0:
+            with torch.no_grad(), torch.autocast(mel.device.type, enabled=False):
+                f0 = self._refine_f0(mel.float() * self.mel_std + self.mel_mean, f0)
         samples = f0.shape[-1] * self.hop_length
         hop, margin = self.control_hop, self.margin
         steps = samples // hop + 2 * margin + 1

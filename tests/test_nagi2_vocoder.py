@@ -17,7 +17,8 @@ def _build(cls, rate=48000, **options):
     recipe = json.loads((RECIPES / "nagi2" / f"{rate}.json").read_text(encoding="utf-8"))
     model = {key: value for key, value in recipe["model"].items() if key not in OPTIONS}
     if cls is nagi2.Nagi2:
-        model.update({key: recipe["model"][key] for key in OPTIONS}, **options)
+        model.update({key: recipe["model"][key] for key in OPTIONS})
+    model.update(options)
     return cls(rate, 128, HOPS[rate], mel_fmax=rate / 2, **model)
 
 
@@ -29,7 +30,7 @@ def test_registered_as_its_own_architecture():
 
 def test_everything_off_is_nagi():
     torch.manual_seed(0)
-    old = _build(nagi.Nagi).eval()
+    old = _build(nagi.Nagi, mel_f0=False).eval()
     new = _build(nagi2.Nagi2, **dict.fromkeys(OPTIONS, False)).eval()
     new.load_state_dict(old.state_dict())
     mel, f0 = torch.randn(1, 128, 30) * 0.5, torch.full((1, 30), 180.0)
@@ -254,16 +255,37 @@ def test_lock_keeps_the_irregular_cycles_parity():
     assert step.abs().max() < 0.05
 
 
-def test_mel_f0_finds_the_mels_harmonics():
-    generator = _build(nagi2.Nagi2)
+def _comb(generator, true, frames):
+    """Log mel [B, mels, frames] with a peak at each harmonic of ``true`` [B]."""
     mels = generator.f0_mels.view(1, -1, 1)
-    true = torch.tensor([203.0, 395.0]).view(-1, 1, 1)
-    harmonics = torch.arange(1, 30).view(1, 1, -1, 1) * true.unsqueeze(-1)
-    comb = torch.exp(-((mels.unsqueeze(2) - harmonics) / 25.0).square()).sum(2)  # [2, mels, 1]
-    level = torch.log(comb + 1e-3).expand(-1, -1, 9)
-    f0 = torch.tensor([200.0, 400.0]).view(-1, 1).expand(-1, 9).clone()
+    harmonics = torch.arange(1, 30).view(1, 1, -1) * true.view(-1, 1, 1)
+    return torch.log(torch.exp(-((mels - harmonics) / 25.0).square()).sum(2, keepdim=True) + 1e-3).expand(-1, -1, frames)
+
+
+@pytest.mark.parametrize("cls", (nagi.Nagi, nagi2.Nagi2))
+def test_mel_f0_finds_the_mels_harmonics(cls):
+    generator = _build(cls)
+    true = torch.tensor([206.0, 388.0])
+    frames = nagi.MEL_F0_FRAMES + 20
+    f0 = torch.tensor([200.0, 400.0]).view(-1, 1).expand(-1, frames).clone()
     f0[:, -1] = 0
-    refined = generator._refine_f0(level, f0)
-    # From 1.5% and 1.3% off to within the mel's resolution.
-    assert torch.all((refined[:, 3] - true.view(-1)).abs() / true.view(-1) < 0.006)
+    refined = generator._refine_f0(_comb(generator, true, frames), f0)
+    # From 3% off to within the mel's resolution.
+    assert torch.all((refined[:, :-1] / true.view(-1, 1) - 1).abs() < 0.006)
     assert torch.all(refined[:, -1] == 0)
+
+
+@pytest.mark.parametrize("cls", (nagi.Nagi, nagi2.Nagi2))
+def test_mel_f0_moves_only_an_f0_clearly_off(cls, monkeypatch):
+    generator = _build(cls)
+    f0 = torch.full((1, 40), 200.0)
+    off = {0.004: 0.0, -0.009: 0.0, 0.0125: 0.5 * 0.0125, -0.015: -0.015, 0.03: 0.03}
+    for found, moved in off.items():
+        monkeypatch.setattr(generator, "_f0_ratio", lambda level, f0: torch.full_like(f0, 1 + found))
+        refined = generator._refine_f0(torch.zeros(1, 128, 40), f0)
+        assert torch.allclose(refined, f0 * (1 + moved), atol=2e-3)
+    # A few stray frames move nothing.
+    stray = torch.ones(1, 40)
+    stray[:, 18:22] = 1.03
+    monkeypatch.setattr(generator, "_f0_ratio", lambda level, f0: stray)
+    assert torch.equal(generator._refine_f0(torch.zeros(1, 128, 40), f0), f0)
