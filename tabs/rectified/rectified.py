@@ -35,7 +35,6 @@ from rvc.rectified.common import (
     list_exports,
     list_pretrained,
 )
-from rvc.rectified.flow import RESCALE_MODES, SAMPLERS, SCHEDULES
 from tabs.inference.inference import EMBEDDER_MODELS, F0_METHODS, EXPORT_FORMATS, save_to_wav, save_to_wav2
 from tabs.rectified.vocoder_config import vocoder_config_tab
 from tabs.train.descs import (
@@ -205,8 +204,8 @@ def rectified_inference_tab():
                 maximum=1.0,
                 step=0.05,
                 label=_("Breathiness"),
-                info=_("How far the breathiness of the input's voiced frames carries over. 0 holds them at the input's usual, so a breathy note ending is not copied. Consonants are left alone."),
-                value=1.0,
+                info=_("How far the input's breathier-than-usual voiced frames carry their breathiness over. Lower it when the output sounds rough or hoarse; 0 holds them at the input's usual. Clear frames and consonants are left alone."),
+                value=0.5,
                 interactive=True,
             )
             with gr.Row():
@@ -233,108 +232,17 @@ def rectified_inference_tab():
                     maximum=64,
                     step=1,
                     label=_("Steps"),
-                    info=_("ODE steps from noise to mel. More is slower and usually cleaner."),
-                    value=16,
+                    info=_("ODE steps from noise to mel, two model passes each. More is slower and closer to what the model learned; a model trained with mean flow takes one pass each, and 1 or 2 is where it pays."),
+                    value=8,
                     interactive=True,
                 )
-                sampler = gr.Radio(
-                    label=_("Sampler"),
-                    info=_("Heun costs two model passes per step and is more accurate per step. Mean takes any number of steps, 1 or 2 being where it pays, and needs a model trained with mean flow."),
-                    choices=list(SAMPLERS),
-                    value="euler",
-                    interactive=True,
-                )
-            with gr.Row():
-                schedule = gr.Radio(
-                    label=_("Step Schedule"),
-                    info=_("Spacing of the steps. Sway puts more of them early, where the mel's structure is decided; logit-normal puts more of them mid-way."),
-                    choices=list(SCHEDULES),
-                    value="uniform",
-                    interactive=True,
-                )
-                churn = gr.Slider(
-                    minimum=0.0,
-                    maximum=2.0,
-                    step=0.05,
-                    label=_("Churn"),
-                    info=_("Re-noises the mel back this many step lengths before each step, so the model can correct its own errors. Can bring back texture in the highs; too much adds grain. 0 is the plain ODE; works with either sampler."),
-                    value=0.0,
-                    interactive=True,
-                )
-            with gr.Row():
-                noise_temperature = gr.Slider(
-                    minimum=0.0,
-                    maximum=1.5,
-                    step=0.05,
-                    label=_("Noise Temperature"),
-                    info=_("Scale of the starting noise. Lower is steadier and less hissy but can sound flatter; 1 is what the model was trained on."),
-                    value=1.0,
-                    interactive=True,
-                )
-                flow_start = gr.Slider(
-                    minimum=0.0,
-                    maximum=0.95,
-                    step=0.05,
-                    label=_("Flow Start"),
-                    info=_("Flow time sampling starts from, on the aux decoder's mel. Later is steadier and closer to that blurrier mel. 0 or anything before the model's own start uses the model's own."),
-                    value=0.0,
-                    interactive=True,
-                )
-
-        with gr.Tab(_("Guidance")):
-            with gr.Row():
                 cfg_scale = gr.Slider(
                     minimum=1.0,
                     maximum=5.0,
                     step=0.1,
                     label=_("Speaker Guidance"),
-                    info=_("Classifier-free guidance on the speaker. 1 turns it off; higher pushes toward the target voice."),
+                    info=_("Classifier-free guidance on the speaker of a multi-speaker model; a one-speaker model ignores it. 1 turns it off; higher pushes toward the target voice."),
                     value=1.0,
-                    interactive=True,
-                )
-                content_guidance = gr.Slider(
-                    minimum=0.0,
-                    maximum=1.0,
-                    step=0.05,
-                    label=_("Content Guidance"),
-                    info=_("Pushes away from a blurred copy of the content for clearer articulation. 0 turns it off."),
-                    value=0.1,
-                    interactive=True,
-                )
-            with gr.Row():
-                guidance_from = gr.Slider(
-                    minimum=0.0,
-                    maximum=1.0,
-                    step=0.05,
-                    label=_("Guidance From"),
-                    info=_("Flow time (0 noise, 1 mel) guidance starts at."),
-                    value=0.0,
-                    interactive=True,
-                )
-                guidance_until = gr.Slider(
-                    minimum=0.0,
-                    maximum=1.0,
-                    step=0.05,
-                    label=_("Guidance Until"),
-                    info=_("Flow time guidance stops at. Stopping early lets stronger guidance through without oversaturating the fine detail."),
-                    value=1.0,
-                    interactive=True,
-                )
-            with gr.Row():
-                guidance_rescale = gr.Slider(
-                    minimum=0.0,
-                    maximum=1.0,
-                    step=0.05,
-                    label=_("Guidance Rescale"),
-                    info=_("Pulls guided output back to the unguided level so strong guidance does not oversaturate."),
-                    value=0.7,
-                    interactive=True,
-                )
-                rescale_mode = gr.Radio(
-                    label=_("Rescale Over"),
-                    info=_("Global measures the level over the whole pass, silences included; frame measures it per frame, so it does not depend on how much silence there is."),
-                    choices=list(RESCALE_MODES),
-                    value="global",
                     interactive=True,
                 )
 
@@ -497,11 +405,10 @@ def rectified_inference_tab():
 
     def convert(
         audio, output_path, flow_model, vocoder_model, sid, pitch, f0_method,
-        steps, sampler, cfg_scale, autotune, autotune_strength, seed, export_format,
+        steps, cfg_scale, autotune, autotune_strength, seed, export_format,
         index_path, index_rate, index_k, index_power, index_continuity, protect,
-        formant_shift, content_guidance, guidance_rescale, split_audio, silence_gate_db,
-        noise_temperature, flow_start, guidance_from, guidance_until, rescale_mode, schedule,
-        f0_median, f0_octave_fix, content_context, flow_submodel, match_level, churn,
+        formant_shift, split_audio, silence_gate_db,
+        f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
         tension_strength, restore_level, breathiness_strength, normalize_loudness, min_loudness, peak_limiter,
         embedder_model,
     ):
@@ -528,7 +435,6 @@ def rectified_inference_tab():
             pitch=pitch,
             f0_method=f0_method,
             steps=steps,
-            sampler=sampler,
             cfg_scale=cfg_scale,
             f0_autotune=autotune,
             f0_autotune_strength=autotune_strength,
@@ -541,16 +447,8 @@ def rectified_inference_tab():
             index_continuity=index_continuity,
             protect=protect,
             formant_shift=formant_shift,
-            content_guidance=content_guidance,
-            guidance_rescale=guidance_rescale,
             split_audio=split_audio,
             silence_gate_db=silence_gate_db,
-            noise_temperature=noise_temperature,
-            flow_start=flow_start,
-            guidance_from=guidance_from,
-            guidance_until=guidance_until,
-            rescale_mode=rescale_mode,
-            schedule=schedule,
             f0_median=f0_median,
             f0_octave_fix=f0_octave_fix,
             content_context=content_context,
@@ -560,7 +458,6 @@ def rectified_inference_tab():
             normalize_loudness=normalize_loudness,
             min_loudness=min_loudness,
             peak_limiter=peak_limiter,
-            churn=churn,
             tension_strength=tension_strength,
             breathiness_strength=breathiness_strength,
             embedder_model=embedder_model,
@@ -617,11 +514,10 @@ def rectified_inference_tab():
         fn=convert,
         inputs=[
             audio, output_path, flow_model, vocoder_model, sid, pitch, f0_method,
-            steps, sampler, cfg_scale, autotune, autotune_strength, seed, export_format,
+            steps, cfg_scale, autotune, autotune_strength, seed, export_format,
             index_file, index_rate, index_k, index_power, index_continuity, protect,
-            formant_shift, content_guidance, guidance_rescale, split_audio, silence_gate_db,
-            noise_temperature, flow_start, guidance_from, guidance_until, rescale_mode, schedule,
-            f0_median, f0_octave_fix, content_context, flow_submodel, match_level, churn,
+            formant_shift, split_audio, silence_gate_db,
+            f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
             tension_strength, restore_level, breathiness_strength, normalize_loudness, min_loudness, peak_limiter,
             embedder_model,
         ],
@@ -1042,7 +938,7 @@ def rectified_training_tab():
         )
         flow_mean = gr.Checkbox(
             label=_("Mean flow"),
-            info=_("Also train the mean velocity (MeanFlow), which the Mean sampler takes in any number of steps, one included. The other samplers work as before. A resumed run keeps what it started with."),
+            info=_("Also train the mean velocity (MeanFlow), which inference then takes in any number of steps, one included. A resumed run keeps what it started with."),
             value=True,
             interactive=True,
         )

@@ -36,6 +36,8 @@ schedulefree==1.4.1
 # Visualization and UI
 matplotlib==3.10.8
 tensorboard
+# TensorBoard 2.20 imports pkg_resources, which setuptools 81 removed.
+setuptools<81
 gradio==6.9.0
 local_attention==1.11.2
 

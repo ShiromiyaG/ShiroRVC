@@ -4,7 +4,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: ShiroRVC\n"
-"POT-Creation-Date: 2026-09-23 19:31+0000\n"
+"POT-Creation-Date: 2026-12-15 09:01+0000\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -16,16 +16,16 @@ msgid ""
 "            "
 msgstr ""
 
-#: tabs/utilities/model_bundle.py:154
+#: tabs/utilities/model_bundle.py:155
 msgid ""
 "# Extract a bundle\n"
-"Writes each model back out as `<name>/<name>.pth` and `<name>.index`, the layout Applio pairs by name. Copy those folders into Applio's `logs/`."
+"Writes each RVC model back out as `<name>/<name>.pth` and `<name>.index`, the layout Applio pairs by name. Copy those folders into Applio's `logs/`. Rectified flows go to `flow/<name>.pth`, where the Rectified tab finds them."
 msgstr ""
 
 #: tabs/utilities/model_bundle.py:92
 msgid ""
 "# Model Bundle Maker\n"
-"Combine one or more RVC `.pth` models into a compressed `{extension}` bundle.\n"
+"Combine one or more RVC `.pth` models or rectified-flow exports into a compressed `{extension}` bundle. A flow's vocoder is referenced by name, not stored.\n"
 "\n"
 "- Speaker names come from the `.pth` filenames.\n"
 "- Each `.index` goes to the model it is named after: the same name, else the model's name without `_<N>e_<N>s` -- `voz_10e_850s.pth` takes `voz.index`, or a lone `voz_spk0.index`.\n"
@@ -76,20 +76,27 @@ msgstr ""
 msgid "0 is all of model A, 1 is all of model B."
 msgstr ""
 
-#: gui/views/inference.py:530
+#: gui/views/inference.py:574
+#: gui/views/rectified.py:279
 msgid "0 picks a fresh seed each run."
 msgstr ""
 
+#: tabs/rectified/rectified.py:643
 #: tabs/train/train.py:308
 #: tabs/train/train.py:698
 msgid "0 to ∞ separated by -"
 msgstr ""
 
-#: gui/views/inference.py:462
+#: gui/views/rectified.py:599
+msgid "0 uses the config's rate."
+msgstr ""
+
+#: gui/views/inference.py:506
 msgid "1 keeps the output's own dynamics; 0 copies the input's."
 msgstr ""
 
-#: gui/views/training.py:147
+#: gui/views/rectified.py:460
+#: gui/views/training.py:191
 msgid "1 · Model"
 msgstr ""
 
@@ -97,42 +104,67 @@ msgstr ""
 msgid "1. Generator network checkpoint (.pth)"
 msgstr ""
 
-#: gui/views/inference.py:454
+#: gui/views/rectified.py:245
+msgid "10 ms frames either side of each voiced frame, against jitter. 0 turns it off."
+msgstr ""
+
+#: gui/views/inference.py:498
+#: gui/views/rectified.py:211
 msgid "12 = one octave up, -12 = one octave down."
 msgstr ""
 
-#: gui/views/training.py:176
+#: gui/views/rectified.py:480
+#: gui/views/training.py:220
 msgid "2 · Preprocess"
 msgstr ""
 
-#: gui/views/tools.py:535
-#: tabs/utilities/model_bundle.py:125
+#: gui/views/tools.py:536
+#: tabs/utilities/model_bundle.py:126
 msgid "3 balances size and speed."
 msgstr ""
 
-#: gui/views/training.py:245
+#: gui/views/rectified.py:529
+#: gui/views/training.py:289
 msgid "3 · Extract features"
 msgstr ""
 
-#: gui/views/training.py:299
+#: gui/views/training.py:343
 msgid "4 · Train"
 msgstr ""
 
-#: gui/views/training.py:441
+#: gui/views/rectified.py:572
+msgid "4 · Voice model"
+msgstr ""
+
+#: gui/views/rectified.py:638
+#: gui/views/training.py:485
 msgid "5 · Index"
 msgstr ""
 
-#: gui/views/tools.py:558
-#: tabs/utilities/model_bundle.py:164
+#: gui/views/tools.py:560
+#: tabs/utilities/model_bundle.py:166
 msgid "A .srvc under logs/, or type a path."
 msgstr ""
 
-#: gui/views/tools.py:599
+#: gui/views/tools.py:601
 msgid "A bundle"
 msgstr ""
 
-#: gui/views/training.py:703
+#: gui/views/rectified.py:791
+msgid "A custom pretrained flow"
+msgstr ""
+
+#: gui/views/rectified.py:712
+#: gui/views/training.py:747
 msgid "A dataset folder"
+msgstr ""
+
+#: gui/views/rectified.py:189
+msgid "A file name, or a folder. The extension picks the export format."
+msgstr ""
+
+#: gui/views/rectified.py:402
+msgid "A flow model"
 msgstr ""
 
 #: gui/views/tools.py:415
@@ -148,44 +180,50 @@ msgstr ""
 msgid "A model file"
 msgstr ""
 
-#: gui/views/training.py:702
-#: gui/views/training.py:736
-#: gui/views/training.py:795
-#: gui/views/training.py:882
+#: gui/views/rectified.py:708
+#: gui/views/training.py:746
+#: gui/views/training.py:780
+#: gui/views/training.py:839
+#: gui/views/training.py:926
 msgid "A model name"
 msgstr ""
 
-#: gui/views/inference.py:308
-#: tabs/inference/inference.py:463
+#: gui/views/inference.py:352
+#: tabs/inference/inference.py:464
 msgid "A preset name cannot contain \\ / : * ? \" < > |"
 msgstr ""
 
-#: gui/views/training.py:704
-#: gui/views/training.py:737
-#: gui/views/training.py:796
+#: gui/views/training.py:748
+#: gui/views/training.py:781
+#: gui/views/training.py:840
 msgid "A sample rate"
 msgstr ""
 
-#: gui/views/training.py:887
+#: gui/views/rectified.py:767
+#: gui/views/training.py:931
 msgid "A speaker to index"
 msgstr ""
 
-#: gui/app.py:320
+#: gui/app.py:329
 msgid ""
 "A training run is active, and restarting the backend stops it.\n"
 "\n"
 "Restart anyway?"
 msgstr ""
 
-#: gui/app.py:702
+#: gui/app.py:730
 msgid ""
 "A training run is still active. Closing the window stops it.\n"
 "\n"
 "Stop training and quit?"
 msgstr ""
 
-#: gui/views/inference.py:771
-#: gui/views/inference.py:871
+#: gui/views/rectified.py:403
+msgid "A vocoder model"
+msgstr ""
+
+#: gui/views/inference.py:774
+#: gui/views/inference.py:874
 #: gui/views/tts.py:112
 msgid "A voice model"
 msgstr ""
@@ -199,10 +237,11 @@ msgstr ""
 msgid "Actual size"
 msgstr ""
 
-#: gui/views/tools.py:576
+#: gui/views/tools.py:578
 msgid "Add at least one .pth file."
 msgstr ""
 
+#: tabs/rectified/rectified.py:810
 #: tabs/train/train.py:478
 msgid "Add silent examples so the model can reproduce silence."
 msgstr ""
@@ -219,38 +258,57 @@ msgstr ""
 msgid "Advanced Settings"
 msgstr ""
 
-#: gui/views/inference.py:470
-#: gui/views/training.py:197
-#: gui/views/training.py:267
-#: gui/views/training.py:328
+#: gui/views/inference.py:514
+#: gui/views/rectified.py:226
+#: gui/views/rectified.py:499
+#: gui/views/rectified.py:596
+#: gui/views/training.py:241
+#: gui/views/training.py:311
+#: gui/views/training.py:372
 msgid "Advanced settings"
 msgstr ""
 
-#: gui/views/training.py:449
+#: gui/views/rectified.py:644
+#: gui/views/training.py:493
 msgid "Algorithm"
 msgstr ""
 
-#: gui/views/inference.py:734
+#: gui/views/rectified.py:55
+#: tabs/rectified/rectified.py:569
+msgid "All"
+msgstr ""
+
+#: gui/views/inference.py:90
 msgid "All files"
 msgstr ""
 
-#: gui/views/training.py:350
+#: gui/views/training.py:394
 msgid "Also export inference weights each save"
+msgstr ""
+
+#: gui/views/rectified.py:616
+#: tabs/rectified/rectified.py:941
+msgid "Also train the mean velocity (MeanFlow), which inference then takes in any number of steps, one included. A resumed run keeps what it started with."
+msgstr ""
+
+#: gui/views/rectified.py:518
+msgid "Also used by extraction."
 msgstr ""
 
 #: gui/views/tools.py:321
 msgid "An audio file"
 msgstr ""
 
-#: gui/views/inference.py:770
+#: gui/views/inference.py:773
+#: gui/views/rectified.py:401
 msgid "An input file"
 msgstr ""
 
-#: gui/views/inference.py:869
+#: gui/views/inference.py:872
 msgid "An input folder"
 msgstr ""
 
-#: gui/views/inference.py:870
+#: gui/views/inference.py:873
 msgid "An output folder"
 msgstr ""
 
@@ -258,7 +316,7 @@ msgstr ""
 msgid "An output name"
 msgstr ""
 
-#: gui/views/inference.py:772
+#: gui/views/inference.py:775
 #: gui/views/tts.py:113
 msgid "An output path"
 msgstr ""
@@ -283,28 +341,34 @@ msgstr ""
 msgid "Applied on the next start. Takes effect immediately when launched with --language, which overrides this setting."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:56
-msgid "Applies to runs started after this is saved. FP16 and BF16 need a CUDA GPU."
+#: tabs/settings/sections/precision.py:73
+msgid "Applies to runs started after this is saved. AUTO picks BF16 on Ampere or newer, FP16 on Volta/Turing, else FP32. A choice the GPU cannot run falls back to the best supported one."
 msgstr ""
 
 #: tabs/tts/tts.py:168
 msgid "Apply a soft autotune to your inferences, recommended for singing conversions."
 msgstr ""
 
-#: tabs/inference/inference.py:198
+#: tabs/inference/inference.py:199
+#: tabs/rectified/rectified.py:171
 msgid "Apply autotune."
 msgstr ""
 
+#: tabs/rectified/rectified.py:735
 #: tabs/train/train.py:428
 msgid "Apply spectral-gating noise reduction."
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:34
+msgid "Architecture"
 msgstr ""
 
 #: gui/views/tools.py:71
 msgid "Architecture id"
 msgstr ""
 
-#: gui/views/tools.py:529
-#: tabs/utilities/model_bundle.py:116
+#: gui/views/tools.py:530
+#: tabs/utilities/model_bundle.py:117
 msgid "Attach one uploaded index to every model."
 msgstr ""
 
@@ -321,10 +385,11 @@ msgstr ""
 msgid "Audio analyzer"
 msgstr ""
 
-#: tabs/inference/inference.py:315
+#: tabs/inference/inference.py:316
 msgid "Audio cleanup"
 msgstr ""
 
+#: tabs/rectified/rectified.py:707
 #: tabs/train/train.py:386
 msgid "Audio cutting"
 msgstr ""
@@ -333,27 +398,35 @@ msgstr ""
 msgid "Audio file"
 msgstr ""
 
-#: tabs/inference/inference.py:306
+#: tabs/inference/inference.py:307
 msgid "Audio processing"
 msgstr ""
 
-#: tabs/inference/inference.py:309
+#: tabs/inference/inference.py:310
+#: tabs/rectified/rectified.py:343
 msgid "Audio splitting"
 msgstr ""
 
-#: tabs/inference/inference.py:530
+#: tabs/inference/inference.py:531
+#: tabs/rectified/rectified.py:142
 msgid "Audio to convert."
 msgstr ""
 
-#: gui/views/training.py:449
+#: gui/views/rectified.py:644
+#: gui/views/training.py:493
 msgid "Auto picks by dataset size."
 msgstr ""
 
-#: gui/views/training.py:944
+#: tabs/settings/sections/precision.py:53
+msgid "Auto: runs use the best precision this machine supports, here {p}."
+msgstr ""
+
+#: gui/views/training.py:84
 msgid "Autocast needs a CUDA GPU, so the setting would do nothing."
 msgstr ""
 
-#: gui/views/inference.py:417
+#: gui/views/inference.py:461
+#: gui/views/rectified.py:230
 #: tabs/tts/tts.py:167
 msgid "Autotune"
 msgstr ""
@@ -362,12 +435,18 @@ msgstr ""
 msgid "Autotune Strength"
 msgstr ""
 
-#: gui/views/inference.py:517
+#: gui/views/inference.py:561
+#: gui/views/rectified.py:240
 msgid "Autotune strength"
 msgstr ""
 
-#: tabs/inference/inference.py:197
+#: tabs/inference/inference.py:198
+#: tabs/rectified/rectified.py:170
 msgid "Autotuning"
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:123
+msgid "Back to the shipped settings for the experiment's sample rate."
 msgstr ""
 
 #: gui/app.py:127
@@ -382,32 +461,38 @@ msgstr ""
 msgid "Backend log"
 msgstr ""
 
-#: gui/app.py:339
+#: gui/app.py:348
 msgid "Backend ready."
 msgstr ""
 
-#: gui/app.py:367
+#: gui/app.py:376
 msgid "Backend stopped"
 msgstr ""
 
-#: tabs/inference/inference.py:548
+#: tabs/inference/inference.py:549
 msgid "Batch"
 msgstr ""
 
+#: tabs/rectified/rectified.py:537
 #: tabs/train/train.py:514
 msgid "Batch Size"
 msgstr ""
 
-#: gui/views/inference.py:647
+#: gui/views/inference.py:691
 msgid "Batch folder"
 msgstr ""
 
-#: gui/views/training.py:308
+#: gui/views/rectified.py:553
+#: gui/views/training.py:352
 msgid "Batch size"
 msgstr ""
 
-#: tabs/inference/inference.py:573
+#: tabs/inference/inference.py:574
 msgid "Batch status."
+msgstr ""
+
+#: rvc/configs/vocoders.json:57
+msgid "BigVGAN v2's anti-aliased SnakeBeta generator at RefineGAN v2's size, driven by the same multi-harmonic excitation at every stage and trained against RefineGAN v2's discriminators. Needs its own pretrain. 32 kHz only."
 msgstr ""
 
 #: gui/views/tools.py:214
@@ -440,49 +525,81 @@ msgstr ""
 msgid "Both use SoXr. ffmpeg keeps more of the top octave; librosa uses a shorter filter with less pre-ringing on transients."
 msgstr ""
 
+#: gui/views/rectified.py:254
+#: tabs/rectified/rectified.py:206
+msgid "Breathiness"
+msgstr ""
+
 #: gui/widgets/metrics.py:329
 msgid "Bring the chart back."
+msgstr ""
+
+#: tabs/rectified/rectified.py:356
+msgid "Bring the output back to the input's level. Off leaves it at the model's, as an RVC model's output is."
+msgstr ""
+
+#: tabs/rectified/rectified.py:362
+msgid "Bring the output to the input's loudness, or to the minimum below when the input is quieter. The model follows the input's dynamics, so without this it can come out much quieter than an RVC model."
 msgstr ""
 
 #: gui/widgets/forms.py:657
 msgid "Browse"
 msgstr ""
 
-#: tabs/inference/inference.py:349
+#: tabs/inference/inference.py:350
 msgid "Browse presets for formant shifting"
 msgstr ""
 
-#: gui/views/training.py:897
+#: gui/views/rectified.py:777
+#: gui/views/training.py:941
 msgid "Building index…"
 msgstr ""
 
-#: gui/views/training.py:441
+#: gui/views/rectified.py:661
+msgid "Builds the ChouwaGAN vocoder pretrain at the experiment's sample rate, on a large multi-speaker dataset. Not needed to fine-tune a voice: the vocoder has no speaker input, so one pretrain renders every voice at that rate."
+msgstr ""
+
+#: gui/views/training.py:485
 msgid "Builds the retrieval index used at inference time."
 msgstr ""
 
-#: gui/views/tools.py:558
-#: tabs/utilities/model_bundle.py:163
+#: gui/views/tools.py:560
+#: tabs/utilities/model_bundle.py:165
 msgid "Bundle"
 msgstr ""
 
-#: tabs/inference/inference.py:503
+#: tabs/rectified/rectified.py:109
+msgid "Bundle Model"
+msgstr ""
+
+#: gui/views/rectified.py:158
+msgid "Bundle model"
+msgstr ""
+
+#: tabs/inference/inference.py:504
 msgid "Bundle sub-model"
 msgstr ""
 
-#: gui/views/inference.py:100
+#: gui/views/inference.py:144
 msgid "Bundle voice"
+msgstr ""
+
+#: tabs/rectified/rectified.py:627
+msgid "CPU / GPU settings"
 msgstr ""
 
 #: tabs/train/train.py:289
 msgid "CPU / GPU settings for ' f0 ' and ' features ' extraction."
 msgstr ""
 
+#: tabs/rectified/rectified.py:635
 #: tabs/train/train.py:299
 msgid "CPU Threads"
 msgstr ""
 
-#: gui/views/training.py:233
-#: gui/views/training.py:275
+#: gui/views/rectified.py:518
+#: gui/views/training.py:277
+#: gui/views/training.py:319
 msgid "CPU threads"
 msgstr ""
 
@@ -490,15 +607,19 @@ msgstr ""
 msgid "CPU threads used during extraction."
 msgstr ""
 
-#: gui/app.py:357
+#: tabs/rectified/rectified.py:636
+msgid "CPU threads used during preprocessing and extraction."
+msgstr ""
+
+#: gui/app.py:366
 msgid "CUDA is not available to the backend; everything will run on CPU."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:78
+#: tabs/settings/sections/precision.py:97
 msgid "Check precision"
 msgstr ""
 
-#: gui/views/inference.py:111
+#: gui/views/inference.py:155
 msgid "Checkpoint (.pth) or bundle (.srvc) under logs/."
 msgstr ""
 
@@ -511,7 +632,9 @@ msgid "Checkpointing"
 msgstr ""
 
 #: gui/views/tools.py:88
-#: gui/views/training.py:348
+#: gui/views/training.py:392
+#: tabs/rectified/rectified.py:577
+#: tabs/rectified/rectified.py:946
 msgid "Checkpoints"
 msgstr ""
 
@@ -519,7 +642,7 @@ msgstr ""
 msgid "Checkpoints and quality"
 msgstr ""
 
-#: gui/views/inference.py:250
+#: gui/views/inference.py:294
 msgid "Choose a preset…"
 msgstr ""
 
@@ -539,16 +662,44 @@ msgstr ""
 msgid "Choose which GPUs to train on, and enable multi-GPU training."
 msgstr ""
 
-#: gui/views/training.py:192
+#: gui/views/rectified.py:169
+msgid "ChouwaGAN export at the flow's sample rate. Follows the vocoder the flow was trained with when a file of that name is here."
+msgstr ""
+
+#: tabs/rectified/rectified.py:118
+msgid "ChouwaGAN, SiFi-GAN or OpenVPI NSF-HiFiGAN export that renders the flow's mel, at the flow's sample rate."
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:35
+msgid "ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2. Reset to defaults switches the experiment to the shipped recipe of the one chosen here; each trains in its own vocoder_<architecture> folder."
+msgstr ""
+
+#: gui/views/rectified.py:495
+#: gui/views/training.py:236
 msgid "Chunk length (s)"
 msgstr ""
 
+#: tabs/rectified/rectified.py:716
 #: tabs/train/train.py:399
 msgid "Chunk length (sec)"
 msgstr ""
 
+#: tabs/rectified/rectified.py:717
 #: tabs/train/train.py:400
 msgid "Chunk length for Simple cutting."
+msgstr ""
+
+#: gui/app.py:54
+#: gui/views/classic.py:25
+msgid "Classic RVC"
+msgstr ""
+
+#: gui/views/rectified.py:220
+msgid "Classifier-free guidance on the speaker of a multi-speaker model; a one-speaker model ignores it. 1 turns it off."
+msgstr ""
+
+#: tabs/rectified/rectified.py:244
+msgid "Classifier-free guidance on the speaker of a multi-speaker model; a one-speaker model ignores it. 1 turns it off; higher pushes toward the target voice."
 msgstr ""
 
 #: tabs/tts/tts.py:183
@@ -563,7 +714,7 @@ msgstr ""
 msgid "Clean your audio output using noise detection algorithms, recommended for speaking audios."
 msgstr ""
 
-#: gui/views/inference.py:515
+#: gui/views/inference.py:559
 msgid "Cleaning strength"
 msgstr ""
 
@@ -572,7 +723,7 @@ msgstr ""
 msgid "Clear"
 msgstr ""
 
-#: tabs/inference/inference.py:399
+#: tabs/inference/inference.py:400
 msgid "Clear Outputs"
 msgstr ""
 
@@ -580,24 +731,33 @@ msgstr ""
 msgid "Clear previous weights and logs before training."
 msgstr ""
 
-#: gui/views/training.py:342
+#: gui/views/training.py:386
 msgid "Click the field to pick one already in the custom pretraineds folder."
 msgstr ""
 
-#: gui/views/training.py:308
+#: gui/views/training.py:352
 msgid "Clips per step. Bigger is not better: VRAM is only the ceiling, and 4–8 suits most datasets."
 msgstr ""
 
-#: gui/views/tools.py:516
-msgid "Combines .pth models, and their indexes, into one compressed .srvc file."
+#: tabs/rectified/rectified.py:538
+msgid "Clips per step. Lower it if training runs out of VRAM."
 msgstr ""
 
-#: gui/views/training.py:264
-#: gui/views/training.py:318
+#: gui/views/tools.py:516
+msgid "Combines .pth models, and their indexes, into one compressed .srvc file. RVC models and rectified-flow exports both go in; a flow's vocoder is referenced, not stored."
+msgstr ""
+
+#: gui/views/training.py:308
+#: gui/views/training.py:362
 msgid "Comma-separated for multi-GPU."
 msgstr ""
 
-#: gui/views/training.py:402
+#: tabs/rectified/rectified.py:913
+msgid "Compile backbone"
+msgstr ""
+
+#: gui/views/rectified.py:605
+#: gui/views/training.py:446
 msgid "Compile mode"
 msgstr ""
 
@@ -609,16 +769,42 @@ msgstr ""
 msgid "Compile vocoder decoder"
 msgstr ""
 
-#: gui/views/tools.py:534
-#: tabs/utilities/model_bundle.py:124
+#: gui/views/tools.py:535
+#: tabs/utilities/model_bundle.py:125
 msgid "Compression level"
+msgstr ""
+
+#: tabs/rectified/rectified.py:1167
+msgid "Config"
 msgstr ""
 
 #: gui/views/tools.py:504
 msgid "Config rebuilt."
 msgstr ""
 
-#: gui/views/inference.py:503
+#: tabs/rectified/vocoder_config.py:65
+msgid "Config status."
+msgstr ""
+
+#: tabs/rectified/rectified.py:395
+msgid "Content Context"
+msgstr ""
+
+#: gui/views/rectified.py:285
+msgid "Content context"
+msgstr ""
+
+#: gui/views/rectified.py:536
+#: tabs/rectified/rectified.py:785
+msgid "Content features the flow model is conditioned on."
+msgstr ""
+
+#: tabs/rectified/rectified.py:788
+msgid "Content features the flow model is conditioned on. The vocoder does not read them: None extracts the pitch alone, and the experiment then cannot train a flow."
+msgstr ""
+
+#: gui/views/inference.py:547
+#: gui/views/rectified.py:267
 msgid "Continuity"
 msgstr ""
 
@@ -626,34 +812,49 @@ msgstr ""
 msgid "Conversion settings"
 msgstr ""
 
-#: gui/views/inference.py:691
-#: tabs/inference/inference.py:539
-#: tabs/inference/inference.py:568
+#: gui/views/inference.py:735
+#: gui/views/rectified.py:190
+#: tabs/inference/inference.py:540
+#: tabs/inference/inference.py:569
+#: tabs/rectified/rectified.py:401
 #: tabs/tts/tts.py:300
 msgid "Convert"
 msgstr ""
 
-#: gui/views/inference.py:637
+#: gui/views/inference.py:681
 msgid "Convert a recording to a trained voice."
 msgstr ""
 
-#: gui/app.py:53
-msgid "Convert audio to a trained voice"
+#: gui/app.py:54
+msgid "Convert and train with VITS-based RVC models"
 msgstr ""
 
-#: gui/views/inference.py:840
+#: gui/app.py:53
+msgid "Convert and train with the rectified-flow model"
+msgstr ""
+
+#: gui/views/inference.py:843
 msgid "Convert folder"
+msgstr ""
+
+#: gui/views/classic.py:26
+msgid "Convert with and train VITS-based RVC models."
+msgstr ""
+
+#: gui/views/rectified.py:80
+msgid "Convert with and train the rectified-flow voice model and its mel vocoder."
 msgstr ""
 
 #: gui/views/tts.py:85
 msgid "Converted speech"
 msgstr ""
 
-#: gui/views/inference.py:892
+#: gui/views/inference.py:895
 msgid "Converting folder…"
 msgstr ""
 
-#: gui/views/inference.py:798
+#: gui/views/inference.py:801
+#: gui/views/rectified.py:433
 msgid "Converting…"
 msgstr ""
 
@@ -661,7 +862,7 @@ msgstr ""
 msgid "Copy"
 msgstr ""
 
-#: gui/views/inference.py:261
+#: gui/views/inference.py:305
 msgid "Copy a preset file into the presets folder and apply it."
 msgstr ""
 
@@ -669,15 +870,15 @@ msgstr ""
 msgid "Correction mode"
 msgstr ""
 
-#: gui/views/inference.py:291
-#: gui/views/inference.py:338
-#: tabs/inference/inference.py:77
-#: tabs/inference/inference.py:448
+#: gui/views/inference.py:335
+#: gui/views/inference.py:382
+#: tabs/inference/inference.py:78
+#: tabs/inference/inference.py:449
 msgid "Could not read that preset file: {}"
 msgstr ""
 
 #: gui/views/monitor.py:278
-#: gui/views/training.py:685
+#: gui/views/training.py:729
 msgid "Could not read the event file: {error}"
 msgstr ""
 
@@ -685,7 +886,7 @@ msgstr ""
 msgid "Could not read {name}."
 msgstr ""
 
-#: gui/views/inference.py:751
+#: gui/views/inference.py:107
 msgid "Could not save the copy: {error}"
 msgstr ""
 
@@ -693,7 +894,7 @@ msgstr ""
 msgid "Could not save the log: {error}"
 msgstr ""
 
-#: gui/views/inference.py:315
+#: gui/views/inference.py:359
 msgid "Could not save the preset: {error}"
 msgstr ""
 
@@ -701,16 +902,16 @@ msgstr ""
 msgid "Create a bundle"
 msgstr ""
 
-#: gui/views/tools.py:541
-#: tabs/utilities/model_bundle.py:139
+#: gui/views/tools.py:542
+#: tabs/utilities/model_bundle.py:140
 msgid "Create model bundle"
 msgstr ""
 
-#: gui/views/training.py:163
+#: gui/views/training.py:207
 msgid "Creates logs/<name>/. Reuse a name to continue a run."
 msgstr ""
 
-#: gui/views/tools.py:588
+#: gui/views/tools.py:590
 msgid "Creating model bundle…"
 msgstr ""
 
@@ -718,6 +919,7 @@ msgstr ""
 msgid "Current vocoder"
 msgstr ""
 
+#: tabs/rectified/rectified.py:861
 #: tabs/train/train.py:552
 msgid "Custom Pretrained"
 msgstr ""
@@ -726,11 +928,15 @@ msgstr ""
 msgid "Custom Pretrained D"
 msgstr ""
 
+#: tabs/rectified/rectified.py:878
+msgid "Custom Pretrained Flow"
+msgstr ""
+
 #: tabs/train/train.py:570
 msgid "Custom Pretrained G"
 msgstr ""
 
-#: gui/views/inference.py:406
+#: gui/views/inference.py:450
 msgid "Cut into segments before converting. Helps on long files."
 msgstr ""
 
@@ -738,6 +944,8 @@ msgstr ""
 msgid "Cyclic KL-loss annealing. Experimental."
 msgstr ""
 
+#: gui/views/rectified.py:509
+#: tabs/rectified/rectified.py:728
 #: tabs/train/train.py:418
 msgid "DC / high-pass filtering"
 msgstr ""
@@ -746,23 +954,31 @@ msgstr ""
 msgid "Dark theme"
 msgstr ""
 
+#: tabs/rectified/rectified.py:677
 #: tabs/train/train.py:346
 msgid "Dataset Format"
 msgstr ""
 
+#: tabs/rectified/rectified.py:668
 #: tabs/train/train.py:335
 msgid "Dataset Path"
 msgstr ""
 
-#: gui/views/training.py:179
+#: gui/views/rectified.py:482
+#: gui/views/training.py:223
 msgid "Dataset folder"
 msgstr ""
 
-#: gui/views/training.py:232
+#: gui/views/rectified.py:517
+#: gui/views/training.py:276
 msgid "Dataset format"
 msgstr ""
 
-#: gui/views/inference.py:410
+#: tabs/rectified/vocoder_config.py:46
+msgid "Decay the learning rate to a tenth by the last epoch. Off keeps the scheduler's own decay."
+msgstr ""
+
+#: gui/views/inference.py:454
 msgid "Denoise the output. Recommended for speech, not for singing."
 msgstr ""
 
@@ -770,10 +986,11 @@ msgstr ""
 msgid "Details appear here."
 msgstr ""
 
-#: gui/views/training.py:357
+#: gui/views/training.py:401
 msgid "Detect overtraining"
 msgstr ""
 
+#: tabs/rectified/rectified.py:649
 #: tabs/train/train.py:315
 #: tabs/train/train.py:708
 msgid "Detected GPU information."
@@ -784,16 +1001,21 @@ msgstr ""
 msgid "Diagnostics"
 msgstr ""
 
-#: gui/views/training.py:351
+#: gui/views/training.py:395
 msgid "Discard previous training state"
 msgstr ""
 
-#: gui/views/training.py:344
+#: gui/views/training.py:388
 msgid "Discriminator (D)"
 msgstr ""
 
 #: tabs/train/train.py:579
 msgid "Discriminator pretrained file."
+msgstr ""
+
+#: gui/views/rectified.py:56
+#: tabs/rectified/rectified.py:570
+msgid "Don't save"
 msgstr ""
 
 #: gui/views/tools.py:143
@@ -856,7 +1078,8 @@ msgstr ""
 msgid "Drop an audio file here"
 msgstr ""
 
-#: gui/views/inference.py:661
+#: gui/views/inference.py:705
+#: gui/views/rectified.py:137
 msgid "Drop an audio file here or browse…"
 msgstr ""
 
@@ -864,17 +1087,24 @@ msgstr ""
 msgid "Duration of the warmup phase"
 msgstr ""
 
-#: tabs/inference/inference.py:398
+#: tabs/rectified/vocoder_config.py:50
+msgid "EMA"
+msgstr ""
+
+#: tabs/inference/inference.py:399
 #: tabs/tts/tts.py:296
 msgid "Edited F0 curve"
 msgstr ""
 
-#: gui/views/inference.py:466
-#: gui/views/training.py:258
+#: gui/views/inference.py:510
+#: gui/views/rectified.py:536
+#: gui/views/training.py:302
 msgid "Embedder"
 msgstr ""
 
-#: tabs/inference/inference.py:282
+#: tabs/inference/inference.py:283
+#: tabs/rectified/rectified.py:303
+#: tabs/rectified/rectified.py:801
 #: tabs/train/train.py:465
 #: tabs/tts/tts.py:289
 msgid "Embedder Model"
@@ -884,13 +1114,13 @@ msgstr ""
 msgid "Embedders and pitch models"
 msgstr ""
 
-#: gui/views/tools.py:555
-#: tabs/utilities/model_bundle.py:172
+#: gui/views/tools.py:557
+#: tabs/utilities/model_bundle.py:174
 msgid "Empty extracts to logs/<bundle>_extracted."
 msgstr ""
 
-#: gui/views/tools.py:538
-#: tabs/utilities/model_bundle.py:129
+#: gui/views/tools.py:539
+#: tabs/utilities/model_bundle.py:130
 msgid "Empty saves to logs using the first model name."
 msgstr ""
 
@@ -902,12 +1132,12 @@ msgstr ""
 msgid "End the run once held-out quality stops improving. The pre-overtrain model is exported either way; this only decides whether training keeps going."
 msgstr ""
 
-#: gui/views/inference.py:305
-#: tabs/inference/inference.py:460
+#: gui/views/inference.py:349
+#: tabs/inference/inference.py:461
 msgid "Enter a preset name first."
 msgstr ""
 
-#: tabs/inference/inference.py:553
+#: tabs/inference/inference.py:554
 msgid "Enter input path"
 msgstr ""
 
@@ -915,7 +1145,7 @@ msgstr ""
 msgid "Enter model name"
 msgstr ""
 
-#: tabs/inference/inference.py:560
+#: tabs/inference/inference.py:561
 #: tabs/tts/tts.py:129
 #: tabs/tts/tts.py:135
 msgid "Enter output path"
@@ -927,7 +1157,7 @@ msgstr ""
 msgid "Enter path to model"
 msgstr ""
 
-#: tabs/inference/inference.py:417
+#: tabs/inference/inference.py:418
 msgid "Enter preset name"
 msgstr ""
 
@@ -955,23 +1185,33 @@ msgstr ""
 msgid "Epoch {epoch}"
 msgstr ""
 
+#: tabs/rectified/vocoder_config.py:56
+msgid "Epochs trained on the spectral and harmonic losses alone before the discriminator joins, at most a quarter of the run; a run from a pretrained generator skips them. The progress line shows D as off until then. 0 starts the discriminator at once; empty keeps an older recipe's aux_steps."
+msgstr ""
+
 #: tabs/train/train.py:145
 msgid "Error uploading to Google Drive"
 msgstr ""
 
-#: gui/views/training.py:179
+#: gui/views/rectified.py:482
+#: gui/views/training.py:223
 msgid "Every audio file below this folder is used."
 msgstr ""
 
-#: gui/views/inference.py:818
+#: gui/views/inference.py:821
 msgid "Every audio file in the input folder is converted."
+msgstr ""
+
+#: gui/views/rectified.py:488
+msgid "Every later step of the experiment keeps it. 44.1 kHz has a 512-sample hop, the others 10 ms."
 msgstr ""
 
 #: gui/views/monitor.py:45
 msgid "Every scalar, preview image and audio sample a training run wrote. Reads the same files TensorBoard would, without starting a server."
 msgstr ""
 
-#: gui/views/inference.py:680
+#: gui/views/inference.py:724
+#: gui/views/rectified.py:181
 msgid "Everything below has a working default."
 msgstr ""
 
@@ -986,12 +1226,14 @@ msgstr ""
 msgid "Experiment Config"
 msgstr ""
 
-#: tabs/inference/inference.py:546
+#: tabs/inference/inference.py:547
+#: tabs/rectified/rectified.py:404
 #: tabs/tts/tts.py:307
 msgid "Export Audio"
 msgstr ""
 
-#: tabs/inference/inference.py:385
+#: tabs/inference/inference.py:386
+#: tabs/rectified/rectified.py:329
 #: tabs/tts/tts.py:140
 msgid "Export Format"
 msgstr ""
@@ -1000,11 +1242,12 @@ msgstr ""
 msgid "Export Model"
 msgstr ""
 
-#: tabs/inference/inference.py:419
+#: tabs/inference/inference.py:420
 msgid "Export Preset"
 msgstr ""
 
-#: gui/views/inference.py:476
+#: gui/views/inference.py:520
+#: gui/views/rectified.py:278
 msgid "Export format"
 msgstr ""
 
@@ -1020,6 +1263,7 @@ msgstr ""
 msgid "Extract F0 Curve"
 msgstr ""
 
+#: tabs/rectified/rectified.py:820
 #: tabs/train/train.py:498
 msgid "Extract Features"
 msgstr ""
@@ -1028,27 +1272,30 @@ msgstr ""
 msgid "Extract Small Model"
 msgstr ""
 
-#: gui/views/tools.py:549
+#: gui/views/tools.py:550
 msgid "Extract a bundle"
 msgstr ""
 
-#: gui/views/tools.py:563
-#: tabs/utilities/model_bundle.py:185
+#: gui/views/tools.py:565
+#: tabs/utilities/model_bundle.py:187
 msgid "Extract bundle"
 msgstr ""
 
-#: gui/views/training.py:753
+#: gui/views/rectified.py:755
+#: gui/views/training.py:797
 msgid "Extracting features…"
 msgstr ""
 
-#: gui/views/tools.py:609
+#: gui/views/tools.py:611
 msgid "Extracting model bundle…"
 msgstr ""
 
+#: tabs/rectified/rectified.py:791
 #: tabs/train/train.py:453
 msgid "Extraction"
 msgstr ""
 
+#: tabs/rectified/rectified.py:823
 #: tabs/train/train.py:501
 msgid "Extraction status."
 msgstr ""
@@ -1062,7 +1309,7 @@ msgstr ""
 msgid "F0 ceiling (Hz)"
 msgstr ""
 
-#: gui/views/inference.py:527
+#: gui/views/inference.py:571
 msgid "F0 curve file"
 msgstr ""
 
@@ -1070,45 +1317,62 @@ msgstr ""
 msgid "F0-guided model"
 msgstr ""
 
-#: gui/views/training.py:392
+#: gui/views/training.py:436
 msgid "FP16 uses a GradScaler; BF16 needs none and keeps precision-sensitive paths in FP32."
 msgstr ""
 
-#: gui/views/training.py:951
+#: gui/views/training.py:91
 msgid "FP16: less VRAM and faster steps, with a GradScaler. BF16 has no native kernels on this GPU."
 msgstr ""
 
-#: gui/views/training.py:956
+#: gui/views/training.py:96
 msgid "FP16: less VRAM and faster steps, with a GradScaler. BF16: no scaler; precision-sensitive paths stay in FP32."
 msgstr ""
 
-#: tabs/inference/inference.py:326
+#: tabs/inference/inference.py:327
+#: tabs/rectified/rectified.py:387
 #: tabs/tts/tts.py:272
 msgid "Fade the output out where the input is quieter than this, in dBFS. Silence has no level for the content encoder, so the model fills it with hiss. -120 turns the gate off."
 msgstr ""
 
-#: gui/views/inference.py:463
+#: gui/views/inference.py:507
 msgid "Fades out the output where the input is quieter than this, in dBFS. Silence has no level for the content encoder, so the model fills it with hiss. -120 turns the gate off."
 msgstr ""
 
-#: gui/views/inference.py:114
+#: gui/views/rectified.py:284
+msgid "Fades the output out where the input is quieter than this, in dBFS. -120 turns it off."
+msgstr ""
+
+#: gui/views/inference.py:158
 msgid "Faiss index. Picked automatically when there is only one next to the model."
 msgstr ""
 
-#: gui/views/inference.py:505
+#: gui/views/inference.py:549
 msgid "Favours matches that continue the previous frame's, instead of jumping between unrelated parts of the dataset. Needs an index built by this fork."
 msgstr ""
 
-#: tabs/inference/inference.py:264
+#: tabs/inference/inference.py:265
+#: tabs/rectified/rectified.py:286
 #: tabs/tts/tts.py:247
 msgid "Favours matches that continue the previous frame's, so the retrieval stops jumping between unrelated parts of the dataset. Needs an index built by this fork."
 msgstr ""
 
+#: gui/views/rectified.py:268
+msgid "Favours matches that continue the previous frame's. Needs an index built by this fork."
+msgstr ""
+
+#: tabs/rectified/rectified.py:814
 #: tabs/train/train.py:483
 msgid "Feature Precision"
 msgstr ""
 
-#: gui/views/training.py:284
+#: gui/views/rectified.py:609
+#: tabs/rectified/rectified.py:934
+msgid "Feature cache"
+msgstr ""
+
+#: gui/views/rectified.py:540
+#: gui/views/training.py:328
 msgid "Feature precision"
 msgstr ""
 
@@ -1120,17 +1384,25 @@ msgstr ""
 msgid "File uploaded successfully."
 msgstr ""
 
-#: tabs/inference/inference.py:217
+#: tabs/inference/inference.py:218
 #: tabs/tts/tts.py:210
 msgid "Filter Radius"
 msgstr ""
 
-#: gui/views/inference.py:436
+#: gui/views/inference.py:480
 msgid "Filter radius"
 msgstr ""
 
 #: gui/widgets/console.py:67
 msgid "Filter…"
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:45
+msgid "Final LR Ratio"
+msgstr ""
+
+#: tabs/rectified/rectified.py:853
+msgid "Fine-tune the default pretrained flow for the embedder the experiment was extracted with: pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth in rvc/models/pretraineds/rectified."
 msgstr ""
 
 #: gui/widgets/progress.py:268
@@ -1145,6 +1417,14 @@ msgstr ""
 msgid "Fit to window"
 msgstr ""
 
+#: tabs/rectified/rectified.py:222
+msgid "Fix Octave Errors"
+msgstr ""
+
+#: gui/views/rectified.py:237
+msgid "Fix octave errors"
+msgstr ""
+
 #: gui/views/tools.py:62
 msgid "Fixed by the audio already extracted."
 msgstr ""
@@ -1153,33 +1433,52 @@ msgstr ""
 msgid "Fixes the octave errors rmvpe.pt makes above ~1040 Hz (flutes, high strings, whistle register) with a second pass on octave-down-resampled audio. Off by default; when disabled RMVPE behaves exactly as before."
 msgstr ""
 
+#: tabs/rectified/rectified.py:101
+msgid "Flow Model"
+msgstr ""
+
+#: gui/views/rectified.py:161
+msgid "Flow model"
+msgstr ""
+
+#: tabs/rectified/rectified.py:879
+msgid "Flow to fine-tune. Its speakers are replaced by this dataset's."
+msgstr ""
+
 #: gui/widgets/metrics.py:141
 #: gui/widgets/metrics.py:330
 msgid "Fold the chart away and give the width to the steps."
 msgstr ""
 
-#: tabs/inference/inference.py:552
+#: tabs/inference/inference.py:553
 msgid "Folder containing input audio."
 msgstr ""
 
+#: tabs/rectified/rectified.py:669
 #: tabs/train/train.py:336
 msgid "Folder containing the training audio."
 msgstr ""
 
-#: tabs/inference/inference.py:559
+#: tabs/inference/inference.py:560
 msgid "Folder for converted audio."
 msgstr ""
 
-#: gui/views/inference.py:819
+#: gui/views/inference.py:822
 msgid "Folder with audio to convert"
 msgstr ""
 
-#: gui/views/training.py:178
+#: gui/views/rectified.py:481
+#: gui/views/training.py:222
 msgid "Folder with your training audio"
 msgstr ""
 
-#: gui/views/inference.py:818
+#: gui/views/inference.py:821
 msgid "Folders"
+msgstr ""
+
+#: gui/views/rectified.py:238
+#: tabs/rectified/rectified.py:223
+msgid "Folds pitch that jumps an octave away from its surroundings back into place."
 msgstr ""
 
 #: gui/widgets/console.py:174
@@ -1191,64 +1490,91 @@ msgstr ""
 msgid "Follow ✓"
 msgstr ""
 
-#: tabs/inference/inference.py:358
+#: gui/views/rectified.py:495
+#: gui/views/rectified.py:496
+msgid "For Simple cutting."
+msgstr ""
+
+#: tabs/inference/inference.py:359
 msgid "Formant Quefrency"
 msgstr ""
 
-#: tabs/inference/inference.py:342
+#: tabs/rectified/rectified.py:188
+msgid "Formant Shift"
+msgstr ""
+
+#: tabs/inference/inference.py:343
 msgid "Formant Shifting"
 msgstr ""
 
-#: tabs/inference/inference.py:367
+#: tabs/inference/inference.py:368
 msgid "Formant Timbre"
 msgstr ""
 
-#: gui/views/inference.py:521
+#: gui/views/inference.py:565
 msgid "Formant quefrency"
 msgstr ""
 
-#: tabs/inference/inference.py:357
+#: tabs/inference/inference.py:358
 msgid "Formant quefrency. Default: 1.0."
 msgstr ""
 
-#: gui/views/inference.py:424
+#: gui/views/rectified.py:242
+msgid "Formant shift"
+msgstr ""
+
+#: gui/views/inference.py:468
 msgid "Formant shifting"
 msgstr ""
 
-#: gui/views/inference.py:522
+#: gui/views/inference.py:566
 msgid "Formant timbre"
 msgstr ""
 
-#: tabs/inference/inference.py:366
+#: tabs/inference/inference.py:367
 msgid "Formant timbre. Default: 1.0."
 msgstr ""
 
-#: tabs/inference/inference.py:340
+#: tabs/inference/inference.py:341
 msgid "Formants"
 msgstr ""
 
-#: tabs/inference/inference.py:238
+#: gui/views/rectified.py:265
+msgid "Frames averaged per match."
+msgstr ""
+
+#: tabs/inference/inference.py:239
+#: tabs/rectified/rectified.py:264
 #: tabs/tts/tts.py:229
 msgid "Frames averaged per match. Fewer keeps the training voice's idiosyncratic articulation; more averages toward its mean voice."
 msgstr ""
 
-#: gui/views/inference.py:491
+#: gui/views/inference.py:535
 msgid "Frames averaged per match. Fewer keeps what is idiosyncratic about the training voice; more averages toward its mean."
 msgstr ""
 
+#: tabs/rectified/rectified.py:583
+#: tabs/rectified/rectified.py:868
 #: tabs/train/train.py:560
 msgid "Fresh Training"
+msgstr ""
+
+#: gui/views/rectified.py:607
+#: gui/views/rectified.py:680
+msgid "Fresh training"
 msgstr ""
 
 #: tabs/voice_blender/voice_blender.py:58
 msgid "Fusion"
 msgstr ""
 
-#: gui/views/training.py:264
-#: gui/views/training.py:318
+#: gui/views/rectified.py:473
+#: gui/views/training.py:308
+#: gui/views/training.py:362
 msgid "GPU"
 msgstr ""
 
+#: tabs/rectified/rectified.py:641
 #: tabs/train/train.py:306
 msgid "GPU ID"
 msgstr ""
@@ -1261,6 +1587,11 @@ msgstr ""
 msgid "GPU IDs for training, separated by '-'."
 msgstr ""
 
+#: tabs/rectified/rectified.py:642
+msgid "GPU IDs separated by '-', for extraction and training. Batch size is per GPU."
+msgstr ""
+
+#: tabs/rectified/rectified.py:648
 #: tabs/train/train.py:314
 #: tabs/train/train.py:707
 msgid "GPU Information"
@@ -1283,7 +1614,7 @@ msgstr ""
 msgid "GPU query failed"
 msgstr ""
 
-#: gui/app.py:345
+#: gui/app.py:354
 msgid "GPU query failed: {error}"
 msgstr ""
 
@@ -1292,11 +1623,13 @@ msgstr ""
 msgid "G_*.pth / D_*.pth from the old architecture are moved into a subfolder instead of being deleted."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1035
 #: tabs/train/train.py:770
 msgid "Generate Index"
 msgstr ""
 
-#: gui/views/training.py:474
+#: gui/views/rectified.py:653
+#: gui/views/training.py:518
 msgid "Generate index"
 msgstr ""
 
@@ -1308,11 +1641,11 @@ msgstr ""
 msgid "Generated"
 msgstr ""
 
-#: gui/views/inference.py:525
+#: gui/views/inference.py:569
 msgid "Generation"
 msgstr ""
 
-#: gui/views/training.py:341
+#: gui/views/training.py:385
 msgid "Generator (G)"
 msgstr ""
 
@@ -1320,7 +1653,7 @@ msgstr ""
 msgid "Generator pretrained file."
 msgstr ""
 
-#: gui/views/training.py:383
+#: gui/views/training.py:427
 msgid "Gradient checkpointing"
 msgstr ""
 
@@ -1337,12 +1670,14 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
-#: tabs/inference/inference.py:334
+#: tabs/inference/inference.py:335
+#: tabs/rectified/rectified.py:743
 #: tabs/train/train.py:438
 msgid "Higher values apply stronger cleanup."
 msgstr ""
 
-#: tabs/inference/inference.py:206
+#: tabs/inference/inference.py:207
+#: tabs/rectified/rectified.py:179
 msgid "Higher values snap pitch to the chromatic grid."
 msgstr ""
 
@@ -1354,23 +1689,42 @@ msgstr ""
 msgid "Hold a few whole source recordings out of training and score them as it goes. Training loss keeps falling while a model overtrains, so this is the only signal that can see it. Exports the last good weights. Turns itself off on datasets too small to spare any."
 msgstr ""
 
-#: gui/views/training.py:358
+#: gui/views/training.py:402
 msgid "Holds whole source recordings out of training and scores them as it goes. Training loss cannot see overtraining. Exports the last good weights."
 msgstr ""
 
-#: gui/views/inference.py:457
+#: gui/views/rectified.py:255
+#: tabs/rectified/rectified.py:207
+msgid "How far the input's breathier-than-usual voiced frames carry their breathiness over. Lower it when the output sounds rough or hoarse; 0 holds them at the input's usual. Clear frames and consonants are left alone."
+msgstr ""
+
+#: tabs/rectified/rectified.py:198
+msgid "How far the input's tension (pressed or soft phonation, relative to its own usual) carries over. 0 leaves the voice at its own. Only for models trained with the tension input."
+msgstr ""
+
+#: gui/views/rectified.py:249
+msgid "How far the input's tension carries over. 0 leaves the voice at its own. Only for models trained with the tension input."
+msgstr ""
+
+#: gui/views/inference.py:501
 msgid "How much of the index to blend in. Higher is closer to the training voice."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1011
 #: tabs/train/train.py:739
 msgid "How neighbours are ranked. L2 is what upstream RVC builds. Cosine compares direction only, so a quiet and a loud take of the same sound match equally well."
 msgstr ""
 
-#: gui/views/inference.py:497
+#: gui/views/rectified.py:266
+msgid "How strongly closer matches outweigh further ones."
+msgstr ""
+
+#: gui/views/inference.py:541
 msgid "How strongly closer matches outweigh further ones. 0 averages them equally."
 msgstr ""
 
-#: tabs/inference/inference.py:252
+#: tabs/inference/inference.py:253
+#: tabs/rectified/rectified.py:276
 #: tabs/tts/tts.py:238
 msgid "How strongly closer neighbours outweigh further ones. 0 averages them equally; high values use the nearest alone."
 msgstr ""
@@ -1379,16 +1733,27 @@ msgstr ""
 msgid "How the extracted embeddings are stored. These are both the training input and what the retrieval index is built from, and fp16 puts a quantisation floor under every index vector while inference queries with fp32 ones. fp32 doubles the feature cache on disk (a 2 h dataset goes from roughly 550 MB to 1.1 GB); fp16 halves it. Either can be read back without re-extracting."
 msgstr ""
 
+#: tabs/rectified/rectified.py:815
+msgid "How the extracted embeddings are stored. fp16 halves the cache on disk."
+msgstr ""
+
 #: tabs/tts/tts.py:211
 msgid "If the number is greater than or equal to three, employing median filtering on the collected tone results has the potential to decrease respiration."
 msgstr ""
 
-#: gui/views/inference.py:323
-#: gui/views/inference.py:332
+#: gui/views/rectified.py:607
+#: gui/views/rectified.py:680
+#: tabs/rectified/rectified.py:584
+#: tabs/rectified/rectified.py:869
+msgid "Ignore this run's checkpoints and start over."
+msgstr ""
+
+#: gui/views/inference.py:367
+#: gui/views/inference.py:376
 msgid "Import preset"
 msgstr ""
 
-#: gui/views/inference.py:260
+#: gui/views/inference.py:304
 msgid "Import…"
 msgstr ""
 
@@ -1400,37 +1765,46 @@ msgstr ""
 msgid "Increase or decrease TTS speed."
 msgstr ""
 
-#: gui/views/inference.py:114
-#: tabs/inference/inference.py:222
+#: gui/views/inference.py:158
+#: gui/views/rectified.py:171
+#: tabs/inference/inference.py:223
+#: tabs/rectified/rectified.py:249
+#: tabs/rectified/rectified.py:993
 #: tabs/train/train.py:724
 msgid "Index"
 msgstr ""
 
+#: tabs/rectified/rectified.py:1002
 #: tabs/train/train.py:728
 msgid "Index Algorithm"
 msgstr ""
 
-#: tabs/inference/inference.py:262
+#: tabs/inference/inference.py:263
+#: tabs/rectified/rectified.py:285
 #: tabs/tts/tts.py:246
 msgid "Index Continuity"
 msgstr ""
 
-#: tabs/inference/inference.py:511
+#: tabs/inference/inference.py:512
+#: tabs/rectified/rectified.py:125
 #: tabs/train/train.py:802
 #: tabs/tts/tts.py:59
 msgid "Index File"
 msgstr ""
 
-#: tabs/inference/inference.py:236
+#: tabs/inference/inference.py:237
+#: tabs/rectified/rectified.py:263
 #: tabs/tts/tts.py:228
 msgid "Index Neighbours"
 msgstr ""
 
-#: tabs/inference/inference.py:250
+#: tabs/inference/inference.py:251
+#: tabs/rectified/rectified.py:275
 #: tabs/tts/tts.py:237
 msgid "Index Sharpness"
 msgstr ""
 
+#: tabs/rectified/rectified.py:1010
 #: tabs/train/train.py:737
 msgid "Index Similarity"
 msgstr ""
@@ -1439,59 +1813,74 @@ msgstr ""
 msgid "Index file to export."
 msgstr ""
 
-#: tabs/inference/inference.py:228
+#: gui/views/rectified.py:222
+msgid "Index influence."
+msgstr ""
+
+#: tabs/inference/inference.py:229
+#: tabs/rectified/rectified.py:255
 #: tabs/tts/tts.py:220
 msgid "Index influence. Lower values can reduce artifacts."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1003
 #: tabs/train/train.py:729
 msgid "Index method for large datasets."
 msgstr ""
 
-#: gui/views/training.py:458
+#: gui/views/rectified.py:647
+#: gui/views/training.py:502
+#: tabs/rectified/rectified.py:1021
 #: tabs/train/train.py:751
 msgid "Index one speaker only"
 msgstr ""
 
-#: gui/views/inference.py:486
+#: gui/views/inference.py:530
+#: gui/views/rectified.py:260
 msgid "Index retrieval"
 msgstr ""
 
+#: tabs/rectified/rectified.py:1038
 #: tabs/train/train.py:773
 msgid "Index status."
 msgstr ""
 
-#: gui/views/tools.py:524
+#: gui/views/tools.py:525
 msgid "Indexes (optional)"
 msgstr ""
 
-#: gui/app.py:53
-#: gui/views/inference.py:636
+#: gui/views/classic.py:43
+#: gui/views/inference.py:680
+#: gui/views/rectified.py:113
+#: tabs/rectified/rectified.py:1185
 msgid "Inference"
 msgstr ""
 
-#: tabs/inference/inference.py:392
+#: tabs/inference/inference.py:393
+#: tabs/rectified/rectified.py:336
 #: tabs/tts/tts.py:147
 msgid "Inference Seed"
 msgstr ""
 
-#: tabs/inference/inference.py:131
+#: tabs/inference/inference.py:132
 msgid "Inference outputs cleared!"
 msgstr ""
 
-#: tabs/inference/inference.py:544
+#: tabs/inference/inference.py:545
+#: tabs/rectified/rectified.py:403
 msgid "Inference status."
 msgstr ""
 
-#: tabs/inference/inference.py:551
+#: tabs/inference/inference.py:552
 msgid "Input Folder"
 msgstr ""
 
-#: gui/views/inference.py:664
+#: gui/views/inference.py:708
+#: gui/views/rectified.py:139
 msgid "Input file"
 msgstr ""
 
-#: gui/views/inference.py:823
+#: gui/views/inference.py:826
 msgid "Input folder"
 msgstr ""
 
@@ -1535,6 +1924,7 @@ msgstr ""
 msgid "Introduce the model pth path"
 msgstr ""
 
+#: tabs/rectified/rectified.py:70
 #: tabs/train/train.py:80
 msgid "Invalid pretrained file."
 msgstr ""
@@ -1543,12 +1933,28 @@ msgstr ""
 msgid "Invalid training preset name: {name}"
 msgstr ""
 
+#: gui/views/rectified.py:460
+msgid "Its data lives in logs/<name>, like an RVC model."
+msgstr ""
+
+#: gui/views/rectified.py:586
+msgid "Its speakers are replaced by this dataset's."
+msgstr ""
+
+#: tabs/rectified/rectified.py:565
+msgid "Keep Checkpoints"
+msgstr ""
+
 #: gui/views/tools.py:427
 #: tabs/utilities/experiment_config.py:96
 msgid "Keep a backup of the current config"
 msgstr ""
 
-#: gui/views/training.py:349
+#: gui/views/rectified.py:59
+msgid "Keep checkpoints"
+msgstr ""
+
+#: gui/views/training.py:393
 msgid "Keep only the latest G/D"
 msgstr ""
 
@@ -1560,7 +1966,7 @@ msgstr ""
 msgid "Kept the previous config at `{}`."
 msgstr ""
 
-#: gui/app.py:638
+#: gui/app.py:665
 msgid "Language set to {name}."
 msgstr ""
 
@@ -1576,6 +1982,19 @@ msgstr ""
 msgid "Latest"
 msgstr ""
 
+#: gui/views/rectified.py:54
+#: tabs/rectified/rectified.py:569
+msgid "Latest only"
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:42
+msgid "Learning Rate"
+msgstr ""
+
+#: gui/views/rectified.py:599
+msgid "Learning rate"
+msgstr ""
+
 #: tabs/train/descs.py:28
 msgid "Length of each KL annealing cycle, in epochs."
 msgstr ""
@@ -1583,6 +2002,10 @@ msgstr ""
 #: gui/app.py:122
 #: gui/app.py:180
 msgid "Light theme"
+msgstr ""
+
+#: tabs/rectified/rectified.py:378
+msgid "Limit the output's peaks under -1 dBFS. Off, the whole output is only turned down when it would clip."
 msgstr ""
 
 #: gui/views/tools.py:266
@@ -1606,8 +2029,34 @@ msgstr ""
 msgid "Log scale. Worth turning on for losses: the first 2% of a run covers most of the range, and flattens everything after it."
 msgstr ""
 
+#: tabs/rectified/rectified.py:693
 #: tabs/train/train.py:364
 msgid "Loudness Normalization"
+msgstr ""
+
+#: gui/views/rectified.py:553
+msgid "Lower it if training runs out of VRAM."
+msgstr ""
+
+#: tabs/rectified/rectified.py:349
+msgid "Match Training Level"
+msgstr ""
+
+#: gui/views/rectified.py:615
+#: tabs/rectified/rectified.py:940
+msgid "Mean flow"
+msgstr ""
+
+#: tabs/rectified/rectified.py:217
+msgid "Median over this many 10 ms frames either side of each voiced frame, against pitch jitter. 0 turns it off."
+msgstr ""
+
+#: tabs/rectified/rectified.py:1138
+msgid "Mel Degradation"
+msgstr ""
+
+#: gui/views/rectified.py:675
+msgid "Mel degradation"
 msgstr ""
 
 #: gui/views/monitor.py:80
@@ -1619,7 +2068,11 @@ msgstr ""
 msgid "Metrics, previews and audio from a run"
 msgstr ""
 
-#: tabs/inference/inference.py:301
+#: tabs/rectified/rectified.py:371
+msgid "Minimum Loudness"
+msgstr ""
+
+#: tabs/inference/inference.py:302
 #: tabs/tts/tts.py:255
 msgid "Mix the converted and input loudness envelopes."
 msgstr ""
@@ -1647,6 +2100,7 @@ msgstr ""
 msgid "Model Link"
 msgstr ""
 
+#: tabs/rectified/rectified.py:617
 #: tabs/train/train.py:253
 #: tabs/voice_blender/voice_blender.py:20
 msgid "Model Name"
@@ -1673,11 +2127,12 @@ msgstr ""
 msgid "Model information"
 msgstr ""
 
-#: gui/views/training.py:163
+#: gui/views/rectified.py:472
+#: gui/views/training.py:207
 msgid "Model name"
 msgstr ""
 
-#: gui/views/training.py:355
+#: gui/views/training.py:399
 msgid "Model selection"
 msgstr ""
 
@@ -1685,16 +2140,21 @@ msgstr ""
 msgid "Model used for learning speaker embedding."
 msgstr ""
 
-#: tabs/inference/inference.py:283
+#: tabs/inference/inference.py:284
 #: tabs/train/train.py:466
 msgid "Model used for speaker features."
 msgstr ""
 
-#: gui/views/inference.py:466
+#: tabs/rectified/rectified.py:304
+msgid "Model used for the content features. Set to the one the flow was trained with when it records it."
+msgstr ""
+
+#: gui/views/inference.py:510
 msgid "Model used to extract speaker-independent content features."
 msgstr ""
 
-#: gui/views/tools.py:522
+#: gui/views/rectified.py:146
+#: gui/views/tools.py:523
 msgid "Models"
 msgstr ""
 
@@ -1707,11 +2167,20 @@ msgstr ""
 msgid "Moved {} checkpoint(s) into `{}/`."
 msgstr ""
 
-#: gui/views/training.py:257
+#: gui/views/rectified.py:243
+msgid "Moves the formants by semitones, apart from the pitch."
+msgstr ""
+
+#: tabs/rectified/rectified.py:189
+msgid "Moves the formants by semitones, apart from the pitch. 0 keeps the voice's own."
+msgstr ""
+
+#: gui/views/training.py:301
 msgid "Must match what you will use at inference time."
 msgstr ""
 
-#: gui/views/training.py:276
+#: gui/views/rectified.py:539
+#: gui/views/training.py:320
 msgid "Mute samples"
 msgstr ""
 
@@ -1720,7 +2189,11 @@ msgstr ""
 msgid "Name of the new model."
 msgstr ""
 
-#: gui/views/training.py:147
+#: tabs/rectified/rectified.py:618
+msgid "Name of the new model. Its data lives in logs/<name>, like an RVC model."
+msgstr ""
+
+#: gui/views/training.py:191
 msgid "Names the run and decides the architecture."
 msgstr ""
 
@@ -1732,7 +2205,8 @@ msgstr ""
 msgid "Needed to fine-tune rather than train from scratch."
 msgstr ""
 
-#: gui/views/inference.py:489
+#: gui/views/inference.py:533
+#: gui/views/rectified.py:265
 msgid "Neighbours"
 msgstr ""
 
@@ -1752,6 +2226,14 @@ msgstr ""
 msgid "No finite values to plot"
 msgstr ""
 
+#: tabs/rectified/rectified.py:961
+msgid "No pretrained flow for {embedder} ({file}) in rvc/models/pretraineds/rectified. Add it, pick a custom pretrain, or turn off Pretrained."
+msgstr ""
+
+#: gui/views/rectified.py:797
+msgid "No pretrained flow for {embedder} ({file}) in rvc/models/pretraineds/rectified. Add it, pick your own, or turn off the pretrained start."
+msgstr ""
+
 #: gui/widgets/gallery.py:82
 msgid "No preview image for this epoch."
 msgstr ""
@@ -1761,53 +2243,88 @@ msgid "No training logs found"
 msgstr ""
 
 #: gui/views/monitor.py:223
-#: gui/views/training.py:638
+#: gui/views/training.py:682
 msgid "No training logs found under logs/. They appear once a run starts writing TensorBoard events."
 msgstr ""
 
+#: tabs/rectified/rectified.py:734
 #: tabs/train/train.py:427
 msgid "Noise Reduction"
 msgstr ""
 
+#: tabs/rectified/rectified.py:742
 #: tabs/train/train.py:437
 msgid "Noise Reduction Strength"
 msgstr ""
 
-#: gui/views/inference.py:410
-#: gui/views/training.py:221
+#: gui/views/inference.py:454
+#: gui/views/rectified.py:510
+#: gui/views/training.py:265
 msgid "Noise reduction"
 msgstr ""
 
-#: gui/views/training.py:224
+#: gui/views/rectified.py:513
+#: gui/views/training.py:268
 msgid "Noise reduction strength"
 msgstr ""
 
-#: gui/views/training.py:214
+#: tabs/rectified/rectified.py:787
+msgid "None"
+msgstr ""
+
+#: gui/views/rectified.py:505
+#: gui/views/training.py:258
 msgid "Normalisation"
+msgstr ""
+
+#: tabs/rectified/rectified.py:361
+msgid "Normalize Loudness"
 msgstr ""
 
 #: gui/views/tools.py:101
 msgid "Nothing in this config names an architecture this build knows -- it predates the current vocoder registry. Rebuild it for the one in \"Vocoder / Architecture\"."
 msgstr ""
 
-#: gui/views/training.py:322
+#: gui/views/rectified.py:215
+msgid "ODE steps from noise to mel, two model passes each. More is slower and closer to what the model learned; a mean-flow model takes one pass each."
+msgstr ""
+
+#: tabs/rectified/rectified.py:235
+msgid "ODE steps from noise to mel, two model passes each. More is slower and closer to what the model learned; a model trained with mean flow takes one pass each, and 1 or 2 is where it pays."
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:42
+msgid "Of both optimizers, from scratch."
+msgstr ""
+
+#: gui/views/training.py:366
 msgid "Off means training from scratch, which needs far more data."
 msgstr ""
 
-#: gui/views/training.py:459
+#: gui/views/training.py:503
 #: tabs/train/descs.py:56
 msgid "On a multispeaker model, keeps one voice's articulation out of another's. Saved as <model>_spk<id>.index, beside the full one."
 msgstr ""
 
-#: gui/views/training.py:221
+#: gui/views/training.py:265
 msgid "Only worth it on genuinely noisy source material."
 msgstr ""
 
+#: tabs/rectified/rectified.py:909
 #: tabs/train/train.py:595
 msgid "Optimisation"
 msgstr ""
 
-#: gui/views/inference.py:432
+#: gui/views/rectified.py:172
+#: tabs/rectified/rectified.py:126
+msgid "Optional RVC index over the voice model's training features. A bundle's own index is used when it has one."
+msgstr ""
+
+#: gui/views/rectified.py:670
+msgid "Optional checkpoint or export to fine-tune from."
+msgstr ""
+
+#: gui/views/inference.py:476
 msgid "Optional external pitch curve"
 msgstr ""
 
@@ -1815,12 +2332,22 @@ msgstr ""
 msgid "Optional index file."
 msgstr ""
 
-#: tabs/inference/inference.py:512
+#: tabs/inference/inference.py:513
 msgid "Optional index file; unavailable for model bundles."
 msgstr ""
 
-#: tabs/inference/inference.py:379
+#: tabs/inference/inference.py:380
+#: tabs/rectified/rectified.py:323
 msgid "Optional output path. Empty uses assets/audios."
+msgstr ""
+
+#: tabs/rectified/rectified.py:1119
+msgid "Optional. A vocoder checkpoint or export at the same sample rate to fine-tune from."
+msgstr ""
+
+#: gui/views/rectified.py:671
+#: tabs/rectified/rectified.py:1127
+msgid "Optional. The matching D checkpoint."
 msgstr ""
 
 #: gui/views/tts.py:45
@@ -1831,10 +2358,13 @@ msgstr ""
 msgid "Original"
 msgstr ""
 
-#: gui/views/inference.py:474
-#: gui/views/inference.py:686
+#: gui/views/inference.py:518
+#: gui/views/inference.py:730
+#: gui/views/rectified.py:185
+#: gui/views/rectified.py:271
 #: gui/views/tts.py:78
-#: tabs/inference/inference.py:374
+#: tabs/inference/inference.py:375
+#: tabs/rectified/rectified.py:319
 msgid "Output"
 msgstr ""
 
@@ -1842,16 +2372,22 @@ msgstr ""
 msgid "Output Directory"
 msgstr ""
 
-#: tabs/inference/inference.py:558
+#: tabs/inference/inference.py:559
 msgid "Output Folder"
 msgstr ""
 
 #: tabs/download/download.py:188
-#: tabs/inference/inference.py:543
-#: tabs/inference/inference.py:572
+#: tabs/inference/inference.py:544
+#: tabs/inference/inference.py:573
+#: tabs/rectified/rectified.py:403
+#: tabs/rectified/rectified.py:596
+#: tabs/rectified/rectified.py:750
+#: tabs/rectified/rectified.py:822
+#: tabs/rectified/rectified.py:1037
+#: tabs/rectified/vocoder_config.py:65
 #: tabs/settings/sections/language.py:62
 #: tabs/settings/sections/model_author.py:39
-#: tabs/settings/sections/precision.py:65
+#: tabs/settings/sections/precision.py:84
 #: tabs/train/train.py:446
 #: tabs/train/train.py:500
 #: tabs/train/train.py:717
@@ -1876,13 +2412,14 @@ msgstr ""
 msgid "Output Path for TTS Audio"
 msgstr ""
 
-#: tabs/inference/inference.py:386
+#: tabs/inference/inference.py:387
+#: tabs/rectified/rectified.py:330
 msgid "Output audio format."
 msgstr ""
 
-#: gui/views/inference.py:824
-#: gui/views/tools.py:559
-#: tabs/utilities/model_bundle.py:171
+#: gui/views/inference.py:827
+#: gui/views/tools.py:561
+#: tabs/utilities/model_bundle.py:173
 msgid "Output folder"
 msgstr ""
 
@@ -1890,8 +2427,8 @@ msgstr ""
 msgid "Output format for sliced audio. WAV is larger; FLAC is lossless."
 msgstr ""
 
-#: tabs/utilities/model_bundle.py:134
-#: tabs/utilities/model_bundle.py:180
+#: tabs/utilities/model_bundle.py:135
+#: tabs/utilities/model_bundle.py:182
 msgid "Output information"
 msgstr ""
 
@@ -1899,19 +2436,22 @@ msgstr ""
 msgid "Output name"
 msgstr ""
 
-#: gui/views/tools.py:540
-#: tabs/utilities/model_bundle.py:128
+#: gui/views/tools.py:541
+#: tabs/utilities/model_bundle.py:129
 msgid "Output path"
 msgstr ""
 
-#: gui/views/training.py:193
+#: gui/views/rectified.py:496
+#: gui/views/training.py:237
 msgid "Overlap (s)"
 msgstr ""
 
+#: tabs/rectified/rectified.py:723
 #: tabs/train/train.py:411
 msgid "Overlap between Simple chunks, in seconds."
 msgstr ""
 
+#: tabs/rectified/rectified.py:722
 #: tabs/train/train.py:410
 msgid "Overlap length"
 msgstr ""
@@ -1920,8 +2460,8 @@ msgstr ""
 msgid "Overtrain detector"
 msgstr ""
 
-#: gui/views/tools.py:561
-#: tabs/utilities/model_bundle.py:176
+#: gui/views/tools.py:563
+#: tabs/utilities/model_bundle.py:178
 msgid "Overwrite existing files"
 msgstr ""
 
@@ -1929,11 +2469,12 @@ msgstr ""
 msgid "PTH file to export."
 msgstr ""
 
-#: gui/views/tools.py:525
+#: gui/views/tools.py:526
 msgid "Paired by name: voz_10e_850s.pth takes voz_10e_850s.index, else voz.index, else a lone voz_spk<N>.index."
 msgstr ""
 
-#: tabs/inference/inference.py:377
+#: tabs/inference/inference.py:378
+#: tabs/rectified/rectified.py:321
 msgid "Path for infer outputs"
 msgstr ""
 
@@ -1943,34 +2484,63 @@ msgstr ""
 msgid "Path to Model"
 msgstr ""
 
+#: tabs/rectified/rectified.py:377
+msgid "Peak Limiter"
+msgstr ""
+
+#: tabs/rectified/rectified.py:350
+msgid "Peak-normalise the input as the training data was. The model reads loudness as timbre, so a quiet input otherwise sounds darker."
+msgstr ""
+
 #: gui/views/tts.py:58
 msgid "Percent faster or slower than default."
 msgstr ""
 
-#: gui/views/training.py:382
+#: gui/views/training.py:426
 #: tabs/train/train.py:652
 msgid "Performance"
+msgstr ""
+
+#: tabs/rectified/rectified.py:968
+msgid "Pick a custom pretrained flow, or turn off Custom Pretrained."
+msgstr ""
+
+#: tabs/rectified/rectified.py:416
+msgid "Pick a flow model and a vocoder model."
 msgstr ""
 
 #: gui/widgets/metrics.py:451
 msgid "Pick a preset above, or tick metrics below."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1085
 #: tabs/train/train.py:849
 msgid "Pick a speaker, or turn off 'Index one speaker only'."
+msgstr ""
+
+#: tabs/rectified/rectified.py:418
+msgid "Pick an audio file to convert."
 msgstr ""
 
 #: gui/views/tts.py:57
 msgid "Pick one close to your target accent; conversion handles timbre."
 msgstr ""
 
-#: tabs/inference/inference.py:177
-#: tabs/inference/inference.py:183
+#: tabs/rectified/rectified.py:862
+msgid "Pick the flow pretrain yourself."
+msgstr ""
+
+#: gui/views/rectified.py:229
+#: tabs/inference/inference.py:178
+#: tabs/inference/inference.py:184
+#: tabs/rectified/rectified.py:150
+#: tabs/rectified/rectified.py:156
 #: tabs/tts/tts.py:202
 msgid "Pitch"
 msgstr ""
 
-#: gui/views/inference.py:454
+#: gui/views/inference.py:498
+#: gui/views/rectified.py:211
 msgid "Pitch (semitones)"
 msgstr ""
 
@@ -1978,59 +2548,79 @@ msgstr ""
 msgid "Pitch / f0 estimation algorithm used in extraction."
 msgstr ""
 
-#: gui/views/inference.py:464
-#: gui/views/training.py:257
+#: tabs/rectified/rectified.py:216
+msgid "Pitch Median Filter"
+msgstr ""
+
+#: gui/views/inference.py:508
+#: gui/views/rectified.py:213
+#: gui/views/rectified.py:535
+#: gui/views/training.py:301
 msgid "Pitch algorithm"
 msgstr ""
 
-#: tabs/inference/inference.py:190
+#: tabs/inference/inference.py:191
+#: tabs/rectified/rectified.py:163
 #: tabs/tts/tts.py:278
 msgid "Pitch algorithm. RMVPE is the recommended default."
 msgstr ""
 
-#: gui/views/training.py:245
+#: gui/views/rectified.py:529
+#: gui/views/training.py:289
 msgid "Pitch curves and content embeddings."
 msgstr ""
 
-#: tabs/inference/inference.py:189
+#: tabs/inference/inference.py:190
+#: tabs/rectified/rectified.py:162
+#: tabs/rectified/rectified.py:794
 #: tabs/train/train.py:456
 #: tabs/tts/tts.py:277
 #: tabs/utilities/f0_extractor.py:45
 msgid "Pitch extraction algorithm"
 msgstr ""
 
-#: tabs/inference/inference.py:184
+#: gui/views/rectified.py:244
+msgid "Pitch median filter"
+msgstr ""
+
+#: tabs/inference/inference.py:185
+#: tabs/rectified/rectified.py:157
 msgid "Pitch shift in semitones. 12 = one octave up."
 msgstr ""
 
-#: gui/views/inference.py:511
+#: gui/views/inference.py:555
 msgid "Post-processing"
 msgstr ""
 
-#: gui/views/training.py:391
+#: gui/views/rectified.py:474
+#: gui/views/training.py:435
 msgid "Precision"
 msgstr ""
 
-#: gui/views/training.py:61
+#: gui/views/training.py:105
 msgid "Prepare a dataset and train a voice, one step at a time."
 msgstr ""
 
-#: gui/app.py:55
-msgid "Prepare data and train a model"
-msgstr ""
-
+#: tabs/rectified/rectified.py:748
 #: tabs/train/train.py:444
 msgid "Preprocess Dataset"
 msgstr ""
 
+#: tabs/rectified/vocoder_config.py:94
+msgid "Preprocess the dataset of {name} first: the recipe follows its sample rate."
+msgstr ""
+
+#: tabs/rectified/rectified.py:658
 #: tabs/train/train.py:333
 msgid "Preprocessing"
 msgstr ""
 
-#: gui/views/training.py:729
+#: gui/views/rectified.py:735
+#: gui/views/training.py:773
 msgid "Preprocessing dataset…"
 msgstr ""
 
+#: tabs/rectified/rectified.py:751
 #: tabs/train/train.py:447
 msgid "Preprocessing status."
 msgstr ""
@@ -2040,20 +2630,20 @@ msgstr ""
 msgid "Prerequisites"
 msgstr ""
 
-#: gui/views/inference.py:447
+#: gui/views/inference.py:491
 msgid "Preset"
 msgstr ""
 
-#: tabs/inference/inference.py:416
+#: tabs/inference/inference.py:417
 #: tabs/train/train.py:325
 msgid "Preset Name"
 msgstr ""
 
-#: tabs/inference/inference.py:401
+#: tabs/inference/inference.py:402
 msgid "Preset Settings"
 msgstr ""
 
-#: gui/views/inference.py:295
+#: gui/views/inference.py:339
 msgid "Preset applied: {name}"
 msgstr ""
 
@@ -2061,27 +2651,49 @@ msgstr ""
 msgid "Preset does not exist: {name}"
 msgstr ""
 
-#: gui/views/inference.py:299
+#: gui/views/inference.py:343
 msgid "Preset name:"
 msgstr ""
 
-#: gui/views/inference.py:319
-#: tabs/inference/inference.py:466
+#: gui/views/inference.py:363
+#: tabs/inference/inference.py:467
 msgid "Preset saved: {}"
 msgstr ""
 
-#: tabs/inference/inference.py:350
+#: tabs/inference/inference.py:351
 msgid "Presets from assets/formant_shift."
 msgstr ""
 
-#: gui/views/training.py:334
+#: gui/views/training.py:378
 #: tabs/download/download.py:216
+#: tabs/rectified/rectified.py:852
 #: tabs/train/train.py:544
 msgid "Pretrained"
 msgstr ""
 
+#: tabs/rectified/rectified.py:1126
+msgid "Pretrained Discriminator"
+msgstr ""
+
+#: tabs/rectified/rectified.py:1118
+msgid "Pretrained Generator"
+msgstr ""
+
+#: gui/views/rectified.py:671
+msgid "Pretrained discriminator"
+msgstr ""
+
+#: tabs/rectified/rectified.py:75
 #: tabs/train/train.py:87
 msgid "Pretrained file added."
+msgstr ""
+
+#: gui/views/rectified.py:585
+msgid "Pretrained flow"
+msgstr ""
+
+#: gui/views/rectified.py:670
+msgid "Pretrained generator"
 msgstr ""
 
 #: tabs/download/download.py:166
@@ -2096,20 +2708,27 @@ msgstr ""
 msgid "Previews"
 msgstr ""
 
+#: tabs/rectified/vocoder_config.py:51
+msgid "Previews and exports use an average of the generator's weights. Off uses them as trained."
+msgstr ""
+
 #: gui/widgets/gallery.py:205
 msgid "Previous"
 msgstr ""
 
-#: gui/views/inference.py:458
+#: gui/views/inference.py:502
+#: gui/views/rectified.py:223
 msgid "Protect"
 msgstr ""
 
-#: tabs/inference/inference.py:292
+#: tabs/inference/inference.py:293
+#: tabs/rectified/rectified.py:313
 #: tabs/tts/tts.py:262
 msgid "Protect Voiceless Consonants"
 msgstr ""
 
-#: tabs/inference/inference.py:293
+#: tabs/inference/inference.py:294
+#: tabs/rectified/rectified.py:314
 #: tabs/tts/tts.py:263
 msgid "Protect voiceless consonants. Higher values reduce index influence."
 msgstr ""
@@ -2138,10 +2757,12 @@ msgstr ""
 msgid "Read from the architecture id below."
 msgstr ""
 
-#: gui/views/training.py:466
+#: gui/views/rectified.py:649
+#: gui/views/training.py:510
 msgid "Read from the extracted features."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1029
 #: tabs/train/train.py:763
 msgid "Read from the extracted features. Refresh after extracting."
 msgstr ""
@@ -2151,7 +2772,7 @@ msgid "Reading checkpoint…"
 msgstr ""
 
 #: gui/views/monitor.py:232
-#: gui/views/training.py:645
+#: gui/views/training.py:689
 msgid "Reading history…"
 msgstr ""
 
@@ -2163,9 +2784,9 @@ msgstr ""
 msgid "Reads the metadata stored in a checkpoint."
 msgstr ""
 
-#: gui/app.py:338
-#: gui/app.py:375
-#: gui/app.py:454
+#: gui/app.py:347
+#: gui/app.py:384
+#: gui/app.py:481
 msgid "Ready"
 msgstr ""
 
@@ -2174,11 +2795,24 @@ msgstr ""
 msgid "Rebuild config"
 msgstr ""
 
+#: gui/app.py:53
+#: gui/views/rectified.py:79
+msgid "Rectified flow"
+msgstr ""
+
+#: gui/views/rectified.py:162
+msgid "Rectified-flow export, or a model bundle (.srvc) holding one."
+msgstr ""
+
+#: tabs/rectified/rectified.py:102
+msgid "Rectified-flow model, or a model bundle holding one: content, pitch and speaker to mel."
+msgstr ""
+
 #: tabs/train/train.py:657
 msgid "Reduce VRAM use at the cost of speed."
 msgstr ""
 
-#: tabs/inference/inference.py:316
+#: tabs/inference/inference.py:317
 msgid "Reduce detected noise in speech."
 msgstr ""
 
@@ -2186,14 +2820,16 @@ msgstr ""
 msgid "RefineGAN decoder driven by a multi-harmonic excitation source, trained against multi-resolution spectrogram, UnivHD and SAN discriminators. Needs its own pretrain. 32 kHz only."
 msgstr ""
 
+#: tabs/rectified/rectified.py:625
 #: tabs/train/train.py:262
 #: tabs/tts/tts.py:68
 #: tabs/utilities/experiment_config.py:88
-#: tabs/utilities/model_bundle.py:169
+#: tabs/utilities/model_bundle.py:171
 msgid "Refresh"
 msgstr ""
 
-#: tabs/inference/inference.py:520
+#: tabs/inference/inference.py:521
+#: tabs/rectified/rectified.py:135
 msgid "Refresh models, indexes and audios"
 msgstr ""
 
@@ -2201,18 +2837,29 @@ msgstr ""
 msgid "Remove"
 msgstr ""
 
+#: tabs/rectified/rectified.py:729
 #: tabs/train/train.py:419
 msgid "Remove DC offset and low-frequency noise."
 msgstr ""
 
-#: gui/views/inference.py:348
+#: tabs/rectified/rectified.py:900
+msgid "Renders the audio previews and is paired with the exported model. Empty uses the default in rvc/models/vocoders, else the newest, among those that render the experiment's mel."
+msgstr ""
+
+#: gui/views/rectified.py:592
+msgid "Renders the previews and is paired with the exports. Empty uses the default one, else the newest, among those that render the experiment's mel."
+msgstr ""
+
+#: gui/views/inference.py:392
 msgid "Replace the preset \"{name}\"?"
 msgstr ""
 
-#: gui/views/training.py:217
+#: gui/views/rectified.py:507
+#: gui/views/training.py:261
 msgid "Resampler"
 msgstr ""
 
+#: tabs/rectified/rectified.py:685
 #: tabs/train/train.py:355
 msgid "Resampling & Loading Handler"
 msgstr ""
@@ -2223,29 +2870,45 @@ msgstr ""
 msgid "Rescan"
 msgstr ""
 
+#: tabs/rectified/vocoder_config.py:64
+msgid "Reset to defaults"
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:102
+msgid "Reset to defaults to switch the experiment to {architecture}."
+msgstr ""
+
 #: tabs/settings/sections/restart.py:33
 msgid "Restart ShiroRVC"
 msgstr ""
 
-#: gui/app.py:319
+#: gui/app.py:328
 #: gui/widgets/status.py:304
 msgid "Restart backend"
 msgstr ""
 
-#: gui/app.py:650
+#: gui/app.py:677
 msgid "Restart to change language"
 msgstr ""
 
-#: gui/app.py:328
+#: gui/app.py:337
 msgid "Restarting backend…"
 msgstr ""
 
-#: gui/app.py:327
+#: gui/app.py:336
 msgid "Restarting the backend."
 msgstr ""
 
-#: gui/views/training.py:351
+#: gui/views/training.py:395
 msgid "Restarts the run instead of resuming it."
+msgstr ""
+
+#: tabs/rectified/rectified.py:355
+msgid "Restore Input Level"
+msgstr ""
+
+#: gui/views/rectified.py:472
+msgid "Reuse a name to continue a run."
 msgstr ""
 
 #: gui/views/tools.py:396
@@ -2253,27 +2916,33 @@ msgstr ""
 msgid "Rewrite an extracted experiment's `config.json` for a different vocoder, without re-running preprocessing or feature extraction. The new config is the shipped one for that vocoder at this experiment's sample rate, so anything hand-tuned in the old file is replaced rather than merged."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1133
+msgid "Robustness"
+msgstr ""
+
 #: gui/views/monitor.py:103
 msgid "Run"
 msgstr ""
 
-#: gui/views/training.py:293
+#: gui/views/rectified.py:542
+#: gui/views/training.py:337
 msgid "Run extraction"
 msgstr ""
 
-#: gui/views/training.py:236
+#: gui/views/rectified.py:523
+#: gui/views/training.py:280
 msgid "Run preprocessing"
 msgstr ""
 
-#: tabs/settings/sections/precision.py:35
+#: tabs/settings/sections/precision.py:43
 msgid "Runs started from now on train in FP32 with TF32 tensor cores."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:37
+#: tabs/settings/sections/precision.py:45
 msgid "Runs started from now on use BF16 autocast without a GradScaler; precision-sensitive paths stay in FP32."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:36
+#: tabs/settings/sections/precision.py:44
 msgid "Runs started from now on use FP16 autocast with a GradScaler."
 msgstr ""
 
@@ -2281,8 +2950,9 @@ msgstr ""
 msgid "Sample Rate of the model (sr)"
 msgstr ""
 
+#: gui/views/rectified.py:487
 #: gui/views/tools.py:59
-#: gui/views/training.py:165
+#: gui/views/training.py:209
 msgid "Sample rate"
 msgstr ""
 
@@ -2290,20 +2960,30 @@ msgstr ""
 msgid "Sample {index}"
 msgstr ""
 
+#: tabs/rectified/rectified.py:228
+msgid "Sampling"
+msgstr ""
+
 #: tabs/download/download.py:223
+#: tabs/rectified/rectified.py:660
 #: tabs/train/train.py:267
 msgid "Sampling Rate"
+msgstr ""
+
+#: tabs/rectified/vocoder_config.py:63
+msgid "Save"
 msgstr ""
 
 #: tabs/train/train.py:621
 msgid "Save Only Latest G/D"
 msgstr ""
 
+#: tabs/rectified/rectified.py:547
 #: tabs/train/train.py:525
 msgid "Save a checkpoint every N epochs."
 msgstr ""
 
-#: gui/views/inference.py:736
+#: gui/views/inference.py:92
 msgid "Save a copy as"
 msgstr ""
 
@@ -2315,7 +2995,8 @@ msgstr ""
 msgid "Save as"
 msgstr ""
 
-#: gui/views/training.py:312
+#: gui/views/rectified.py:554
+#: gui/views/training.py:356
 msgid "Save every N epochs"
 msgstr ""
 
@@ -2323,8 +3004,8 @@ msgstr ""
 msgid "Save log"
 msgstr ""
 
-#: gui/views/inference.py:299
-#: gui/views/inference.py:310
+#: gui/views/inference.py:343
+#: gui/views/inference.py:354
 msgid "Save preset"
 msgstr ""
 
@@ -2332,11 +3013,12 @@ msgstr ""
 msgid "Save the compact voice model files."
 msgstr ""
 
-#: gui/views/inference.py:258
+#: gui/views/inference.py:302
 msgid "Save the current settings as a preset."
 msgstr ""
 
-#: gui/views/inference.py:689
+#: gui/views/inference.py:733
+#: gui/views/rectified.py:188
 msgid "Save to"
 msgstr ""
 
@@ -2353,37 +3035,44 @@ msgstr ""
 msgid "Saved beside it as config.json.<old architecture>.bak."
 msgstr ""
 
-#: gui/views/inference.py:449
+#: gui/views/inference.py:493
 msgid "Saved settings, shared with the web interface. Picking one applies it; the model, index and file paths are not part of a preset."
 msgstr ""
 
-#: gui/views/inference.py:755
+#: tabs/rectified/vocoder_config.py:117
+msgid "Saved the vocoder settings of {name}."
+msgstr ""
+
+#: gui/views/inference.py:111
 msgid "Saved to {path}"
 msgstr ""
 
-#: gui/views/training.py:349
+#: gui/views/training.py:393
 msgid "Saves a lot of disk on long runs."
 msgstr ""
 
-#: gui/views/inference.py:257
+#: gui/views/inference.py:301
 #: gui/widgets/console.py:79
 msgid "Save…"
 msgstr ""
 
+#: tabs/rectified/rectified.py:546
 #: tabs/train/train.py:524
 msgid "Saving frequency"
 msgstr ""
 
-#: gui/views/training.py:375
+#: gui/views/training.py:419
 msgid "Schedule"
 msgstr ""
 
-#: tabs/inference/inference.py:227
+#: tabs/inference/inference.py:228
+#: tabs/rectified/rectified.py:254
 #: tabs/tts/tts.py:219
 msgid "Search Feature Ratio"
 msgstr ""
 
-#: gui/views/inference.py:457
+#: gui/views/inference.py:501
+#: gui/views/rectified.py:222
 msgid "Search feature ratio"
 msgstr ""
 
@@ -2395,19 +3084,30 @@ msgstr ""
 msgid "Second model"
 msgstr ""
 
-#: gui/views/inference.py:530
+#: tabs/rectified/rectified.py:396
+msgid "Seconds of audio the content encoder sees either side of each 30 s pass. Raise it if the joins between passes are audible."
+msgstr ""
+
+#: gui/views/rectified.py:286
+msgid "Seconds the content encoder sees either side of each 30 s pass."
+msgstr ""
+
+#: gui/views/inference.py:574
+#: gui/views/rectified.py:279
 msgid "Seed"
 msgstr ""
 
-#: tabs/inference/inference.py:393
+#: tabs/inference/inference.py:394
+#: tabs/rectified/rectified.py:337
 msgid "Seed for reproducible output. Use 0 for random output."
 msgstr ""
 
-#: tabs/inference/inference.py:529
+#: tabs/inference/inference.py:530
+#: tabs/rectified/rectified.py:141
 msgid "Select Audio Input"
 msgstr ""
 
-#: tabs/inference/inference.py:404
+#: tabs/inference/inference.py:405
 msgid "Select Custom Preset"
 msgstr ""
 
@@ -2435,7 +3135,7 @@ msgstr ""
 msgid "Select file"
 msgstr ""
 
-#: tabs/inference/inference.py:409
+#: tabs/inference/inference.py:410
 msgid "Select file to import"
 msgstr ""
 
@@ -2471,6 +3171,10 @@ msgstr ""
 msgid "Select two voice models, set your desired blend percentage, and blend them into an entirely new voice."
 msgstr ""
 
+#: gui/views/rectified.py:473
+msgid "Separate several with '-', e.g. 0-1. Batch size is per GPU."
+msgstr ""
+
 #: rvc/configs/experiments.py:308
 msgid "Set `vocoder_architecture` to `{}` in model_info.json."
 msgstr ""
@@ -2491,24 +3195,38 @@ msgstr ""
 msgid "Set the pitch of the audio, the higher the value, the higher the pitch."
 msgstr ""
 
-#: gui/views/inference.py:680
-#: gui/views/inference.py:833
+#: tabs/rectified/rectified.py:661
+msgid "Set when the dataset is preprocessed; every later step of the experiment keeps it. 44.1 kHz has a 512-sample hop, the others 10 ms, the content's own frame rate."
+msgstr ""
+
+#: gui/views/inference.py:724
+#: gui/views/inference.py:836
+#: gui/views/rectified.py:181
 msgid "Settings"
 msgstr ""
 
-#: gui/views/inference.py:495
+#: tabs/rectified/vocoder_config.py:29
+msgid "Settings the experiment's vocoder trains by. They are read when training starts; the other settings are in the experiment's rectified_vocoder_chouwagan.json and are kept as they are. The recipe follows the sample rate the dataset was preprocessed at, so preprocess first."
+msgstr ""
+
+#: gui/views/inference.py:539
+#: gui/views/rectified.py:266
 msgid "Sharpness"
 msgstr ""
 
-#: gui/views/inference.py:458
+#: gui/views/inference.py:502
 msgid "Shields consonants and breaths from index artefacts."
 msgstr ""
 
-#: gui/views/inference.py:425
+#: gui/views/rectified.py:223
+msgid "Shields voiceless consonants from the index."
+msgstr ""
+
+#: gui/views/inference.py:469
 msgid "Shift formants independently of pitch. For cross-gender conversion."
 msgstr ""
 
-#: tabs/inference/inference.py:343
+#: tabs/inference/inference.py:344
 msgid "Shift vocal formants when needed."
 msgstr ""
 
@@ -2524,41 +3242,49 @@ msgstr ""
 msgid "Show the unsmoothed trace behind each line."
 msgstr ""
 
-#: tabs/inference/inference.py:325
+#: tabs/inference/inference.py:326
+#: tabs/rectified/rectified.py:386
 #: tabs/tts/tts.py:271
 msgid "Silence Gate"
 msgstr ""
 
-#: gui/views/inference.py:463
+#: gui/views/inference.py:507
+#: gui/views/rectified.py:283
 msgid "Silence gate"
 msgstr ""
 
+#: tabs/rectified/rectified.py:809
 #: tabs/train/train.py:477
 msgid "Silent ( 'mute' ) files for training."
 msgstr ""
 
-#: gui/views/training.py:276
+#: gui/views/rectified.py:539
+msgid "Silent examples so the model can reproduce silence."
+msgstr ""
+
+#: gui/views/training.py:320
 msgid "Silent references that teach the model to stay quiet."
 msgstr ""
 
-#: gui/views/training.py:451
+#: gui/views/rectified.py:645
+#: gui/views/training.py:495
 msgid "Similarity"
 msgstr ""
 
-#: gui/views/training.py:191
+#: gui/views/training.py:235
 msgid "Simple cuts on a fixed grid; Automatic detects silence by level, New Automatic by neural VAD."
 msgstr ""
 
-#: gui/views/inference.py:646
+#: gui/views/inference.py:690
 msgid "Single file"
 msgstr ""
 
-#: gui/views/tools.py:529
-#: tabs/utilities/model_bundle.py:115
+#: gui/views/tools.py:530
+#: tabs/utilities/model_bundle.py:116
 msgid "Single index"
 msgstr ""
 
-#: tabs/inference/inference.py:522
+#: tabs/inference/inference.py:523
 msgid "Single input infer"
 msgstr ""
 
@@ -2566,15 +3292,17 @@ msgstr ""
 msgid "Skip existing slices, use fixed chunks, or detect silence automatically. New Automatic uses a neural VAD instead of an energy threshold."
 msgstr ""
 
-#: gui/views/training.py:176
+#: gui/views/rectified.py:480
+#: gui/views/training.py:220
 msgid "Slice and normalise the dataset."
 msgstr ""
 
-#: gui/views/training.py:191
+#: gui/views/rectified.py:494
+#: gui/views/training.py:235
 msgid "Slicing"
 msgstr ""
 
-#: gui/views/training.py:395
+#: gui/views/training.py:439
 msgid "Slow first epoch, faster afterwards."
 msgstr ""
 
@@ -2582,44 +3310,60 @@ msgstr ""
 msgid "Smoothing"
 msgstr ""
 
-#: gui/views/inference.py:437
+#: gui/views/inference.py:481
 msgid "Smooths the extracted pitch curve."
 msgstr ""
 
-#: gui/views/inference.py:417
+#: gui/views/inference.py:461
+#: gui/views/rectified.py:230
 msgid "Snap pitch to the chromatic grid. For singing."
 msgstr ""
 
-#: gui/app.py:464
+#: gui/app.py:491
 msgid "Something went wrong"
 msgstr ""
 
-#: gui/views/inference.py:660
+#: gui/views/inference.py:704
+#: gui/views/rectified.py:136
 msgid "Source"
 msgstr ""
 
-#: gui/views/inference.py:112
-#: gui/views/training.py:465
+#: gui/views/inference.py:156
+#: gui/views/rectified.py:163
+#: gui/views/rectified.py:649
+#: gui/views/training.py:509
 msgid "Speaker"
 msgstr ""
 
-#: tabs/inference/inference.py:275
+#: tabs/rectified/rectified.py:243
+msgid "Speaker Guidance"
+msgstr ""
+
+#: tabs/inference/inference.py:276
+#: tabs/rectified/rectified.py:296
 #: tabs/tts/tts.py:153
 msgid "Speaker ID"
 msgstr ""
 
-#: tabs/inference/inference.py:276
+#: tabs/inference/inference.py:277
+#: tabs/rectified/rectified.py:297
 msgid "Speaker ID for multi-speaker models."
 msgstr ""
 
-#: gui/views/inference.py:112
+#: gui/views/rectified.py:219
+msgid "Speaker guidance"
+msgstr ""
+
+#: gui/views/inference.py:156
+#: gui/views/rectified.py:163
 msgid "Speaker id inside a multi-speaker model."
 msgstr ""
 
-#: gui/views/tools.py:523
+#: gui/views/tools.py:524
 msgid "Speaker names come from the .pth file names."
 msgstr ""
 
+#: tabs/rectified/rectified.py:1028
 #: tabs/train/train.py:762
 msgid "Speaker to index"
 msgstr ""
@@ -2634,6 +3378,10 @@ msgid ""
 " **Ensure you don't leave this field empty.**"
 msgstr ""
 
+#: tabs/rectified/vocoder_config.py:55
+msgid "Spectral-only Epochs"
+msgstr ""
+
 #: gui/views/tools.py:295
 msgid "Spectrum and level report for one file."
 msgstr ""
@@ -2642,11 +3390,13 @@ msgstr ""
 msgid "Split Audio"
 msgstr ""
 
-#: tabs/inference/inference.py:310
+#: tabs/inference/inference.py:311
+#: tabs/rectified/rectified.py:344
 msgid "Split input at silence regions."
 msgstr ""
 
-#: gui/views/inference.py:406
+#: gui/views/inference.py:450
+#: gui/views/rectified.py:274
 msgid "Split long audio"
 msgstr ""
 
@@ -2654,23 +3404,33 @@ msgstr ""
 msgid "Split the audio into chunks for inference to obtain better results in some cases."
 msgstr ""
 
-#: gui/views/training.py:220
+#: gui/views/rectified.py:274
+msgid "Split the input at silences."
+msgstr ""
+
+#: gui/views/training.py:264
 msgid "Standard cleanup pass on each slice."
 msgstr ""
 
+#: tabs/rectified/rectified.py:593
 #: tabs/train/train.py:714
 msgid "Start Training"
 msgstr ""
 
-#: gui/views/training.py:321
+#: gui/views/rectified.py:577
+msgid "Start from a pretrained flow"
+msgstr ""
+
+#: gui/views/training.py:365
 msgid "Start from a pretrained model"
 msgstr ""
 
-#: gui/views/training.py:417
+#: gui/views/rectified.py:561
+#: gui/views/training.py:461
 msgid "Start training"
 msgstr ""
 
-#: gui/app.py:309
+#: gui/app.py:318
 msgid "Starting backend with {executable}"
 msgstr ""
 
@@ -2678,6 +3438,8 @@ msgstr ""
 msgid "Starting backend…"
 msgstr ""
 
+#: tabs/rectified/rectified.py:848
+#: tabs/rectified/rectified.py:1115
 #: tabs/train/train.py:540
 msgid "Starting point"
 msgstr ""
@@ -2690,33 +3452,43 @@ msgstr ""
 msgid "Status messages and final file path will be displayed here."
 msgstr ""
 
+#: gui/views/rectified.py:214
+#: tabs/rectified/rectified.py:234
+msgid "Steps"
+msgstr ""
+
 #: gui/widgets/progress.py:129
 #: gui/widgets/progress.py:257
 msgid "Stop"
 msgstr ""
 
+#: tabs/rectified/rectified.py:594
 #: tabs/train/train.py:715
 msgid "Stop Training"
 msgstr ""
 
-#: tabs/inference/inference.py:569
+#: tabs/inference/inference.py:570
 msgid "Stop convert"
 msgstr ""
 
-#: gui/views/training.py:362
+#: gui/views/training.py:406
 msgid "Stop once overtrained"
 msgstr ""
 
-#: gui/views/training.py:877
+#: gui/views/rectified.py:925
+#: gui/views/training.py:921
 msgid "Stop requested."
 msgstr ""
 
-#: gui/views/training.py:873
+#: gui/views/rectified.py:921
+#: gui/views/training.py:917
 msgid "Stop requested; waiting for the current checkpoint to finish writing."
 msgstr ""
 
-#: gui/views/training.py:422
-#: gui/views/training.py:845
+#: gui/views/rectified.py:563
+#: gui/views/rectified.py:914
+#: gui/views/training.py:466
+#: gui/views/training.py:889
 msgid "Stop training"
 msgstr ""
 
@@ -2724,24 +3496,27 @@ msgstr ""
 msgid "Stop when overtrained"
 msgstr ""
 
-#: gui/views/training.py:834
+#: gui/views/rectified.py:880
+#: gui/views/training.py:878
 msgid "Stopped: {error}"
 msgstr ""
 
-#: gui/views/training.py:872
+#: gui/views/rectified.py:920
+#: gui/views/training.py:916
 #: gui/widgets/progress.py:261
 msgid "Stopping…"
 msgstr ""
 
-#: tabs/inference/inference.py:205
+#: tabs/inference/inference.py:206
+#: tabs/rectified/rectified.py:178
 msgid "Strength of autotuning"
 msgstr ""
 
-#: tabs/inference/inference.py:333
+#: tabs/inference/inference.py:334
 msgid "Strength of cleaning"
 msgstr ""
 
-#: tabs/inference/inference.py:504
+#: tabs/inference/inference.py:505
 msgid "Sub-model inside the model bundle."
 msgstr ""
 
@@ -2749,7 +3524,7 @@ msgstr ""
 msgid "Synthesis voice"
 msgstr ""
 
-#: gui/app.py:54
+#: gui/app.py:55
 msgid "Synthesise a line and convert it"
 msgstr ""
 
@@ -2781,11 +3556,13 @@ msgstr ""
 msgid "TTS status."
 msgstr ""
 
+#: tabs/rectified/rectified.py:701
 #: tabs/train/train.py:375
 msgid "Target Level (LUFS)"
 msgstr ""
 
-#: gui/views/training.py:215
+#: gui/views/rectified.py:506
+#: gui/views/training.py:259
 msgid "Target level (LUFS)"
 msgstr ""
 
@@ -2799,6 +3576,11 @@ msgstr ""
 
 #: gui/views/tts.py:62
 msgid "Target voice"
+msgstr ""
+
+#: gui/views/rectified.py:248
+#: tabs/rectified/rectified.py:197
+msgid "Tension"
 msgstr ""
 
 #: gui/views/tts.py:32
@@ -2817,7 +3599,7 @@ msgstr ""
 msgid "Text to Synthesize"
 msgstr ""
 
-#: gui/app.py:54
+#: gui/app.py:55
 #: gui/views/tts.py:26
 msgid "Text to speech"
 msgstr ""
@@ -2839,20 +3621,26 @@ msgstr ""
 msgid "The archive is unpacked into logs/."
 msgstr ""
 
-#: gui/views/inference.py:666
+#: gui/views/inference.py:710
 msgid "The arrow lists audios converted before and the ones in assets/audios."
 msgstr ""
 
-#: gui/views/inference.py:660
+#: gui/views/inference.py:704
+#: gui/views/rectified.py:136
 msgid "The audio you want converted."
 msgstr ""
 
-#: gui/views/training.py:708
+#: gui/views/rectified.py:715
+#: gui/views/training.py:752
 msgid "The dataset folder does not exist."
 msgstr ""
 
 #: rvc/configs/experiments.py:331
 msgid "The dataset, filelist and extracted features are untouched: none of them depend on the vocoder."
+msgstr ""
+
+#: gui/views/rectified.py:578
+msgid "The default pretrain for the embedder the experiment was extracted with (pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth). Off trains from scratch."
 msgstr ""
 
 #: tabs/utilities/model_processing.py:146
@@ -2875,18 +3663,32 @@ msgstr ""
 msgid "The final result."
 msgstr ""
 
-#: gui/views/inference.py:776
+#: gui/views/rectified.py:602
+msgid "The first steps take longer while the graph is built. Needs CUDA and Triton."
+msgstr ""
+
+#: gui/views/rectified.py:146
+msgid "The flow model and the vocoder that renders its mel."
+msgstr ""
+
+#: gui/views/rectified.py:158
+#: tabs/rectified/rectified.py:110
+msgid "The flow to use inside the bundle."
+msgstr ""
+
+#: gui/views/inference.py:779
+#: gui/views/rectified.py:407
 msgid "The input file does not exist."
 msgstr ""
 
-#: gui/app.py:651
+#: gui/app.py:678
 msgid ""
 "The interface is built when the window opens, so the new language needs a restart.\n"
 "\n"
 "Restart now?"
 msgstr ""
 
-#: gui/views/training.py:299
+#: gui/views/training.py:343
 msgid "The long part."
 msgstr ""
 
@@ -2899,7 +3701,7 @@ msgid "The output file will be saved as `<name>.pth`."
 msgstr ""
 
 #: tabs/settings/sections/model_author.py:40
-#: tabs/settings/sections/precision.py:66
+#: tabs/settings/sections/precision.py:85
 #: tabs/utilities/analyzer.py:13
 #: tabs/utilities/processing.py:18
 msgid "The output information will be displayed here."
@@ -2913,8 +3715,28 @@ msgstr ""
 msgid "The plot appears here."
 msgstr ""
 
-#: gui/views/training.py:363
+#: gui/views/training.py:407
 msgid "The pre-overtrain model is exported either way; this only ends the run."
+msgstr ""
+
+#: tabs/rectified/rectified.py:372
+msgid "The quietest the output is brought to, in LUFS."
+msgstr ""
+
+#: gui/views/rectified.py:573
+msgid "The rectified flow: content, pitch, loudness and speaker to a mel."
+msgstr ""
+
+#: tabs/rectified/rectified.py:843
+msgid "The rectified-flow voice model: content, pitch, loudness and speaker to a mel spectrogram."
+msgstr ""
+
+#: tabs/rectified/rectified.py:995
+msgid "The same retrieval index as RVC, built from this experiment's content features. An index built in the RVC Training tab for the same experiment works as is."
+msgstr ""
+
+#: gui/views/rectified.py:639
+msgid "The same retrieval index as RVC; one built in the Training page for this experiment works as is."
 msgstr ""
 
 #: tabs/utilities/model_processing.py:174
@@ -2937,19 +3759,19 @@ msgstr ""
 msgid "The vocoder recorded when the features were extracted."
 msgstr ""
 
-#: gui/views/inference.py:717
+#: gui/views/inference.py:73
 msgid "There is no converted file to save yet."
 msgstr ""
 
-#: gui/views/training.py:946
+#: gui/views/training.py:86
 msgid "This GPU has no FP16 tensor cores: autocast still halves activation memory, but it may not make the steps any faster."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:44
-msgid "This GPU has no native BF16 support, so it would be emulated and slow."
+#: tabs/settings/sections/precision.py:61
+msgid "This machine does not support it natively, so runs fall back to {p}."
 msgstr ""
 
-#: gui/views/training.py:672
+#: gui/views/training.py:716
 msgid "This run has not written any scalar events yet."
 msgstr ""
 
@@ -2965,19 +3787,22 @@ msgstr ""
 msgid "Torch compile mode"
 msgstr ""
 
+#: tabs/rectified/rectified.py:555
 #: tabs/train/train.py:534
 msgid "Total Epochs"
 msgstr ""
 
-#: gui/views/training.py:307
+#: gui/views/rectified.py:552
+#: gui/views/training.py:351
 msgid "Total epochs"
 msgstr ""
 
+#: tabs/rectified/rectified.py:556
 #: tabs/train/train.py:535
 msgid "Total training epochs."
 msgstr ""
 
-#: gui/views/training.py:383
+#: gui/views/training.py:427
 msgid "Trades speed for a much smaller VRAM footprint."
 msgstr ""
 
@@ -2985,9 +3810,11 @@ msgstr ""
 msgid "Trained for the current architecture; they cannot resume under another."
 msgstr ""
 
-#: gui/app.py:55
-#: gui/views/training.py:60
+#: gui/views/classic.py:44
+#: gui/views/rectified.py:114
+#: gui/views/training.py:104
 #: gui/widgets/progress.py:118
+#: tabs/rectified/rectified.py:1187
 #: tabs/train/train.py:507
 msgid "Training"
 msgstr ""
@@ -2996,31 +3823,55 @@ msgstr ""
 msgid "Training Presets"
 msgstr ""
 
-#: gui/views/training.py:827
+#: gui/views/rectified.py:60
+#: tabs/rectified/rectified.py:566
+msgid "Training checkpoints hold the optimizer, so a stopped run resumes from them; the flow's are close to 1 GB each. Without them only the exports are saved, and a stopped run starts over. Exported models are always kept."
+msgstr ""
+
+#: gui/views/rectified.py:872
+#: gui/views/training.py:871
 msgid "Training finished."
 msgstr ""
 
-#: gui/app.py:701
+#: gui/app.py:729
 msgid "Training is running"
 msgstr ""
 
-#: gui/app.py:645
+#: gui/app.py:672
 msgid "Training is running; the new language applies at the next start."
 msgstr ""
 
-#: tabs/settings/sections/precision.py:55
+#: tabs/settings/sections/precision.py:72
 msgid "Training precision"
 msgstr ""
 
+#: gui/views/rectified.py:474
+msgid "Training precision of both models."
+msgstr ""
+
+#: tabs/rectified/rectified.py:597
 #: tabs/train/train.py:718
 msgid "Training status."
 msgstr ""
 
-#: gui/views/training.py:804
+#: gui/views/rectified.py:853
+#: gui/views/training.py:848
 msgid "Training…"
 msgstr ""
 
-#: gui/views/training.py:220
+#: gui/views/rectified.py:676
+msgid "Trains on mels slightly blurred, duller in the highs and noisy, like a flow model's, with the real audio as target. 0 is off; 0.5 is a moderate start."
+msgstr ""
+
+#: tabs/rectified/rectified.py:1109
+msgid "Trains the mel vocoder (ChouwaGAN or SiFi-GAN, set in the Config tab) on a large multi-speaker dataset, at the experiment's sample rate. Not needed to fine-tune a voice: the vocoder has no speaker input, so one vocoder renders every voice model at that rate. Its settings are in the Config tab."
+msgstr ""
+
+#: tabs/rectified/rectified.py:1139
+msgid "Trains the vocoder on mels that are slightly blurred, duller in the highs and noisy, like the ones a flow model generates, while the target stays the real audio. Makes it more forgiving of generated mels. 0 is off; 0.5 is a moderate start. Half of each batch always stays clean."
+msgstr ""
+
+#: gui/views/training.py:264
 msgid "Trim and de-click"
 msgstr ""
 
@@ -3032,7 +3883,12 @@ msgstr ""
 msgid "Unload Voice"
 msgstr ""
 
-#: tabs/inference/inference.py:519
+#: gui/views/rectified.py:176
+#: tabs/rectified/rectified.py:134
+msgid "Unload the models"
+msgstr ""
+
+#: tabs/inference/inference.py:520
 msgid "Unload the voice model"
 msgstr ""
 
@@ -3040,19 +3896,25 @@ msgstr ""
 msgid "Unload this audio."
 msgstr ""
 
+#: gui/views/rectified.py:395
+msgid "Unloading models…"
+msgstr ""
+
 #: tabs/train/train.py:816
 msgid "Upload"
 msgstr ""
 
-#: tabs/inference/inference.py:525
+#: tabs/inference/inference.py:526
+#: tabs/rectified/rectified.py:138
 #: tabs/utilities/f0_extractor.py:43
 msgid "Upload Audio"
 msgstr ""
 
-#: tabs/utilities/model_bundle.py:104
+#: tabs/utilities/model_bundle.py:105
 msgid "Upload PTH file(s)"
 msgstr ""
 
+#: tabs/rectified/rectified.py:887
 #: tabs/train/train.py:587
 msgid "Upload Pretrained Model"
 msgstr ""
@@ -3061,7 +3923,7 @@ msgstr ""
 msgid "Upload a .txt file"
 msgstr ""
 
-#: tabs/utilities/model_bundle.py:109
+#: tabs/utilities/model_bundle.py:110
 msgid "Upload index file(s) (optional)"
 msgstr ""
 
@@ -3073,7 +3935,7 @@ msgstr ""
 msgid "Uploading {path} to Google Drive..."
 msgstr ""
 
-#: gui/views/inference.py:527
+#: gui/views/inference.py:571
 msgid "Use a pre-computed pitch curve instead of extracting one."
 msgstr ""
 
@@ -3085,15 +3947,23 @@ msgstr ""
 msgid "Use linear learning-rate warmup."
 msgstr ""
 
-#: gui/views/training.py:335
+#: gui/views/training.py:379
 msgid "Use my own pretrained files"
+msgstr ""
+
+#: gui/views/rectified.py:582
+msgid "Use my own pretrained flow"
 msgstr ""
 
 #: tabs/train/train.py:545
 msgid "Use pretrained weights for fine-tuning."
 msgstr ""
 
-#: gui/views/training.py:216
+#: gui/views/rectified.py:506
+msgid "Used by pre_loudness only."
+msgstr ""
+
+#: gui/views/training.py:260
 msgid "Used by the loudness and RMS modes; ignored by the peak ones."
 msgstr ""
 
@@ -3114,7 +3984,12 @@ msgstr ""
 msgid "View"
 msgstr ""
 
-#: gui/views/training.py:164
+#: gui/views/rectified.py:591
+#: gui/views/training.py:208
+#: tabs/rectified/rectified.py:896
+#: tabs/rectified/rectified.py:899
+#: tabs/rectified/rectified.py:1107
+#: tabs/rectified/rectified.py:1189
 #: tabs/train/train.py:276
 #: tabs/utilities/model_processing.py:164
 msgid "Vocoder"
@@ -3125,19 +4000,35 @@ msgstr ""
 msgid "Vocoder / Architecture"
 msgstr ""
 
-#: gui/views/inference.py:675
-#: gui/views/inference.py:828
+#: tabs/rectified/rectified.py:117
+msgid "Vocoder Model"
+msgstr ""
+
+#: gui/views/rectified.py:660
+#: gui/views/rectified.py:856
+msgid "Vocoder Pretrain"
+msgstr ""
+
+#: gui/views/rectified.py:168
+msgid "Vocoder model"
+msgstr ""
+
+#: gui/views/inference.py:719
+#: gui/views/inference.py:831
 #: gui/views/tts.py:57
-#: tabs/inference/inference.py:272
+#: tabs/inference/inference.py:273
+#: tabs/rectified/rectified.py:293
 msgid "Voice"
 msgstr ""
 
-#: tabs/inference/inference.py:495
+#: tabs/inference/inference.py:496
+#: tabs/rectified/rectified.py:841
 #: tabs/tts/tts.py:50
 msgid "Voice Model"
 msgstr ""
 
-#: gui/views/inference.py:111
+#: gui/views/inference.py:155
+#: gui/views/rectified.py:856
 msgid "Voice model"
 msgstr ""
 
@@ -3145,16 +4036,16 @@ msgstr ""
 msgid "Voice model used for conversion."
 msgstr ""
 
-#: tabs/inference/inference.py:496
+#: tabs/inference/inference.py:497
 msgid "Voice model used for inference."
 msgstr ""
 
-#: tabs/inference/inference.py:300
+#: tabs/inference/inference.py:301
 #: tabs/tts/tts.py:254
 msgid "Volume Envelope"
 msgstr ""
 
-#: gui/views/inference.py:462
+#: gui/views/inference.py:506
 msgid "Volume envelope"
 msgstr ""
 
@@ -3166,7 +4057,7 @@ msgstr ""
 msgid "Waiting for the first batch…"
 msgstr ""
 
-#: gui/views/training.py:376
+#: gui/views/training.py:420
 msgid "Warm up the learning rate"
 msgstr ""
 
@@ -3174,7 +4065,7 @@ msgstr ""
 msgid "Warmup duration, in epochs."
 msgstr ""
 
-#: gui/views/training.py:379
+#: gui/views/training.py:423
 msgid "Warmup epochs"
 msgstr ""
 
@@ -3190,11 +4081,11 @@ msgstr ""
 msgid "When set, this wins over the box above."
 msgstr ""
 
-#: gui/views/inference.py:820
+#: gui/views/inference.py:823
 msgid "Where to write the results"
 msgstr ""
 
-#: gui/views/inference.py:675
+#: gui/views/inference.py:719
 msgid "Which model to convert into."
 msgstr ""
 
@@ -3202,7 +4093,7 @@ msgstr ""
 msgid "Which training log to follow."
 msgstr ""
 
-#: gui/views/inference.py:102
+#: gui/views/inference.py:146
 msgid "Which voice inside the .srvc bundle to use."
 msgstr ""
 
@@ -3210,20 +4101,25 @@ msgstr ""
 msgid "Window"
 msgstr ""
 
-#: gui/app.py:612
+#: gui/app.py:639
 msgid "Window backdrop off."
 msgstr ""
 
-#: gui/app.py:613
+#: gui/app.py:640
 msgid "Window backdrop: acrylic (blurs what is behind the window)."
 msgstr ""
 
-#: gui/app.py:614
+#: gui/app.py:641
 msgid "Window backdrop: mica (tints with the wallpaper; subtle by design)."
 msgstr ""
 
-#: gui/views/tools.py:550
-msgid "Writes each model back out as <name>/<name>.pth and .index, the layout Applio pairs by name."
+#: gui/views/rectified.py:610
+#: tabs/rectified/rectified.py:935
+msgid "Write the features and the augmented copies to disk once and train from them, in batches of whole clips. Off augments as it goes, in fixed segments, and writes nothing."
+msgstr ""
+
+#: gui/views/tools.py:551
+msgid "Writes each RVC model back out as <name>/<name>.pth and .index, the layout Applio pairs by name, and each rectified flow as flow/<name>.pth."
 msgstr ""
 
 #: gui/views/tools.py:205
@@ -3263,7 +4159,7 @@ msgstr ""
 msgid "absent"
 msgstr ""
 
-#: gui/services/catalog.py:315
+#: gui/services/catalog.py:378
 msgid "active now"
 msgstr ""
 
@@ -3271,7 +4167,7 @@ msgstr ""
 msgid "batch {done} / {total}"
 msgstr ""
 
-#: gui/views/training.py:329
+#: gui/views/training.py:373
 msgid "checkpoints, schedule, precision, compilation, gradient clipping"
 msgstr ""
 
@@ -3287,7 +4183,11 @@ msgstr ""
 msgid "ffmpeg and ffprobe"
 msgstr ""
 
-#: gui/views/training.py:286
+#: gui/views/rectified.py:540
+msgid "fp16 halves the cache on disk."
+msgstr ""
+
+#: gui/views/training.py:330
 msgid "fp32 doubles the feature cache on disk but keeps the retrieval index free of a quantisation floor; fp16 halves it. Either is readable without re-extracting."
 msgstr ""
 
@@ -3295,11 +4195,19 @@ msgstr ""
 msgid "https://…"
 msgstr ""
 
-#: gui/views/training.py:453
+#: gui/views/training.py:497
 msgid "l2 is what upstream RVC builds. Cosine compares direction only, so a quiet and a loud take of the same sound match equally."
 msgstr ""
 
-#: gui/views/training.py:403
+#: gui/views/rectified.py:645
+msgid "l2 is what upstream RVC builds; cosine compares direction only."
+msgstr ""
+
+#: gui/views/rectified.py:596
+msgid "learning rate, compilation, mean flow, checkpoints"
+msgstr ""
+
+#: gui/views/training.py:447
 msgid "max-autotune spends longer compiling for a faster steady state."
 msgstr ""
 
@@ -3307,7 +4215,8 @@ msgstr ""
 msgid "model_info.json names \"{name}\", which this build no longer ships. Rebuilding writes a current one."
 msgstr ""
 
-#: gui/views/training.py:197
+#: gui/views/rectified.py:499
+#: gui/views/training.py:241
 msgid "normalisation, cleanup, format, threads"
 msgstr ""
 
@@ -3315,11 +4224,16 @@ msgstr ""
 msgid "off"
 msgstr ""
 
-#: gui/views/inference.py:470
+#: gui/views/inference.py:514
 msgid "output format, post-processing, formants, seed"
 msgstr ""
 
-#: gui/views/inference.py:464
+#: gui/views/rectified.py:226
+msgid "pitch, sampling, guidance, index, output"
+msgstr ""
+
+#: gui/views/inference.py:508
+#: gui/views/rectified.py:213
 msgid "rmvpe is the recommended default."
 msgstr ""
 
@@ -3328,17 +4242,25 @@ msgid "step"
 msgstr ""
 
 #: gui/views/monitor.py:273
-#: gui/views/training.py:680
+#: gui/views/training.py:724
 #: gui/widgets/chart.py:841
 #: gui/widgets/progress.py:305
 msgid "step {step}"
 msgstr ""
 
-#: gui/views/training.py:267
+#: gui/views/training.py:311
 msgid "threads, mute samples, precision, cleanup"
 msgstr ""
 
-#: gui/views/training.py:395
+#: gui/views/rectified.py:601
+msgid "torch.compile the backbone"
+msgstr ""
+
+#: tabs/rectified/rectified.py:914
+msgid "torch.compile the flow backbone for faster training. The first steps take longer while the graph is built. Needs CUDA and Triton."
+msgstr ""
+
+#: gui/views/training.py:439
 msgid "torch.compile the vocoder"
 msgstr ""
 
@@ -3360,7 +4282,7 @@ msgid_plural "{count} G/D files"
 msgstr[0] ""
 msgstr[1] ""
 
-#: gui/views/inference.py:862
+#: gui/views/inference.py:865
 msgid "{count} audio file found."
 msgid_plural "{count} audio files found."
 msgstr[0] ""
@@ -3373,7 +4295,7 @@ msgid_plural "{count} characters"
 msgstr[0] ""
 msgstr[1] ""
 
-#: gui/services/catalog.py:320
+#: gui/services/catalog.py:383
 msgid "{count} d ago"
 msgstr ""
 
@@ -3381,7 +4303,7 @@ msgstr ""
 msgid "{count} epochs with previews · {size} on disk, under logs/<model>/validation_samples/."
 msgstr ""
 
-#: gui/services/catalog.py:319
+#: gui/services/catalog.py:382
 msgid "{count} h ago"
 msgstr ""
 
@@ -3389,7 +4311,7 @@ msgstr ""
 msgid "{count} metrics is the limit — untick one, or click a line in the legend to drop it."
 msgstr ""
 
-#: gui/services/catalog.py:317
+#: gui/services/catalog.py:380
 msgid "{count} min ago"
 msgstr ""
 
@@ -3419,6 +4341,10 @@ msgstr ""
 
 #: tabs/download/download.py:49
 msgid "{name} saved in {folder}"
+msgstr ""
+
+#: tabs/rectified/rectified.py:954
+msgid "{name} was extracted without an embedder, for the vocoder alone. Extract it again with contentvec or spin_v2 to train a flow."
 msgstr ""
 
 #: gui/views/monitor.py:261

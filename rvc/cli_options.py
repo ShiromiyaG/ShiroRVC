@@ -675,7 +675,7 @@ RECTIFIED_TRAIN_FLOW_OWN = [
         help="Torch compile mode used for the flow backbone.",
     ),
     click.option("--feature_cache", type=click.BOOL, default=True, show_default=True, help="Write the features and the augmented copies to logs/<model>/flow_cache once and train from them, in batches of whole clips. Off augments as it goes, in fixed segments, and writes nothing."),
-    click.option("--mean_flow", type=click.BOOL, default=True, show_default=True, help="Also train the mean velocity (MeanFlow), for the mean sampler, which takes any number of steps, one included. A resumed run keeps what it started with."),
+    click.option("--mean_flow", type=click.BOOL, default=True, show_default=True, help="Also train the mean velocity (MeanFlow), which inference then takes in any number of steps, one included. A resumed run keeps what it started with."),
 ]
 
 # ---- rectified_preprocess / rectified_extract ----
@@ -714,8 +714,6 @@ RECTIFIED_TRAIN_VOCODER_OWN = [
 ]
 
 # ---- rectified_infer ----
-# Mirror SAMPLERS, SCHEDULES and RESCALE_MODES in rvc/rectified/flow/sampling.py,
-# which imports torch.
 RECTIFIED_INFER_OWN = [
     click.option("--input_path", type=str, required=True, help="Full path to the input audio file."),
     click.option("--output_path", type=str, required=True, help="Full path to the output audio file."),
@@ -732,19 +730,9 @@ RECTIFIED_INFER_OWN = [
     click.option("--f0_octave_fix", type=click.BOOL, default=False, show_default=True, help="Fold pitch that jumps an octave away from its surroundings back into place."),
     click.option("--formant_shift", type=click.FloatRange(-5, 5), default=0.0, show_default=True, help="Formant shift in semitones, apart from the pitch."),
     click.option("--tension_strength", type=click.FloatRange(0, 1), default=1.0, show_default=True, help="How far the input's tension carries over. 0 leaves the voice at its own; ignored by a model without the input."),
-    click.option("--breathiness_strength", type=click.FloatRange(0, 1), default=1.0, show_default=True, help="How far the breathiness of the input's voiced frames carries over. 0 holds them at the input's usual."),
-    click.option("--steps", type=click.IntRange(1, 64), default=16, show_default=True, help="ODE steps from noise to mel."),
-    click.option("--sampler", type=click.Choice(["euler", "heun", "mean"]), default="euler", show_default=True, help="Heun costs two model passes per step. Mean takes any number of steps, 1 or 2 being where it pays, and needs a model trained with mean flow."),
-    click.option("--schedule", type=click.Choice(["uniform", "sway", "logit-normal"]), default="uniform", show_default=True, help="Spacing of the steps."),
-    click.option("--noise_temperature", type=click.FloatRange(0, 1.5), default=1.0, show_default=True, help="Scale of the starting noise. 1 is what the model was trained on."),
-    click.option("--churn", type=click.FloatRange(0, 2), default=0.0, show_default=True, help="Re-noise back this many step lengths before each step (stochastic sampling). 0 is the plain ODE."),
-    click.option("--flow_start", type=click.FloatRange(0, 0.95), default=0.0, show_default=True, help="Flow time sampling starts from, on the aux decoder's mel. 0 uses the model's own."),
-    click.option("--cfg_scale", type=click.FloatRange(1, 5), default=1.0, show_default=True, help="Classifier-free guidance on the speaker. 1 turns it off."),
-    click.option("--content_guidance", type=click.FloatRange(0, 1), default=0.1, show_default=True, help="Push away from a blurred copy of the content. 0 turns it off."),
-    click.option("--guidance_from", type=click.FloatRange(0, 1), default=0.0, show_default=True, help="Flow time (0 noise, 1 mel) guidance starts at."),
-    click.option("--guidance_until", type=click.FloatRange(0, 1), default=1.0, show_default=True, help="Flow time guidance stops at."),
-    click.option("--guidance_rescale", type=click.FloatRange(0, 1), default=0.7, show_default=True, help="Pull guided output back to the unguided level."),
-    click.option("--rescale_mode", type=click.Choice(["global", "frame"]), default="global", show_default=True, help="Measure the rescale level over the whole pass or per frame."),
+    click.option("--breathiness_strength", type=click.FloatRange(0, 1), default=0.5, show_default=True, help="How far the input's breathier-than-usual voiced frames carry their breathiness over. Lower against a rough or hoarse output; 0 holds them at the input's usual."),
+    click.option("--steps", type=click.IntRange(1, 64), default=8, show_default=True, help="ODE steps from noise to mel, two model passes each (midpoint); one each for a model trained with mean flow, where 1 or 2 is where it pays."),
+    click.option("--cfg_scale", type=click.FloatRange(1, 5), default=1.0, show_default=True, help="Classifier-free guidance on the speaker of a multi-speaker model; ignored by a one-speaker one. 1 turns it off."),
     click.option("--index_rate", type=click.FloatRange(0, 1), default=0.5, show_default=True, help="Index influence."),
     click.option("--index_k", type=click.IntRange(1, 64), default=8, show_default=True, help="Index neighbours averaged per frame."),
     click.option("--index_power", type=click.FloatRange(0, 8), default=2.0, show_default=True, help="Inverse-distance weighting exponent of those neighbours."),

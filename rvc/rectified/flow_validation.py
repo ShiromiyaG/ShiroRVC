@@ -5,8 +5,8 @@ import torch
 
 from rvc.rectified.mel import denormalize_mel, normalize_mel
 
-#: Sampling steps of the previews.
-PREVIEW_STEPS = 16
+#: Sampling steps of the previews: midpoint steps, two passes each.
+PREVIEW_STEPS = 8
 #: Where in the trained time range the validation loss is taken.
 EVAL_FRACTIONS = (0.1, 0.3, 0.5, 0.7, 0.9)
 
@@ -43,7 +43,7 @@ def preview(model, ema, previews, clips, vocoder, data: dict, device, epoch: int
                     inputs, steps=PREVIEW_STEPS, noise=noise, start_mel=real
                 )
             if model.backbone.span_mlp is not None:
-                mels["mean_flow_1_step"] = model.sample(inputs, steps=1, method="mean", noise=noise)
+                mels["mean_flow_1_step"] = model.sample(inputs, steps=1, noise=noise)
             previews.log(
                 epoch, step, clip.path,
                 generated_audio=vocoder(generated, inputs.f0),

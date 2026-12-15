@@ -134,10 +134,6 @@ INFERENCE_DEFAULTS: dict[str, dict] = {
     },
 }
 
-#: Mirror rvc.rectified.flow.sampling, which imports torch.
-RECTIFIED_SAMPLERS = ["euler", "heun", "mean"]
-RECTIFIED_SCHEDULES = ["uniform", "sway", "logit-normal"]
-RECTIFIED_RESCALE_MODES = ["global", "frame"]
 #: Mirror rvc.rectified.common: the sample rates with a shipped rectified config.
 RECTIFIED_SAMPLE_RATES = [32000, 40000, 44100, 48000]
 RECTIFIED_DEFAULT_SAMPLE_RATE = 44100

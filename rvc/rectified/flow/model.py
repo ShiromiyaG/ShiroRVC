@@ -8,7 +8,7 @@ from torch import nn
 
 from rvc.rectified.flow.backbone import AuxDecoder, LYNXNet2Backbone
 from rvc.rectified.flow.conditioning import ConditionEncoder, Conditioning, HarmonicPrior
-from rvc.rectified.flow.sampling import RESCALE_MODES, SAMPLERS, Guidance, time_grid
+from rvc.rectified.flow.sampling import Guidance, time_grid
 
 #: Share of the frames that get the second time under ``dual_timestep``.
 DUAL_TIMESTEP_SHARE = 0.25
@@ -54,7 +54,7 @@ class RectifiedFlow(nn.Module):
     aux decoder's mel mixed with noise.
 
     With ``mean_flow`` the backbone also learns the mean velocity over a step
-    (MeanFlow), which the "mean" sampler takes in any number of steps, one
+    (MeanFlow), which sampling then takes in any number of steps, one
     included, under a speaker guidance scale it reads; the velocity at a time
     is still the same network at a zero span and a scale of 1.
 
@@ -369,142 +369,80 @@ class RectifiedFlow(nn.Module):
         mel = self.aux(self.encoder(inputs), inputs.mask, self.encoder.voice(inputs.speaker))
         return self._decode(mel) * inputs.mask
 
-    def _start(self, noise, mel, mask, start):
-        """Where sampling begins, as (state, flow time): noise at 0, or from
-        the aux decoder's ``mel`` at ``start``."""
-        if self.t_start <= 0:
-            return noise * mask, 0.0
-        t0 = self.t_start if start is None else min(max(self.t_start, float(start)), 0.99)
-        return ((1.0 - t0) * noise + t0 * mel) * mask, t0
-
-    @staticmethod
-    def _renoise(x, now, back, fresh):
-        """``x`` taken from the time ``now`` back to ``back`` with ``fresh``
-        noise."""
-        # Keeps x on the path (1 - t) noise + t mel: the kept noise shrinks
-        # with the data and fresh noise tops it up to (1 - back).
-        scale = back / now
-        top_up = math.sqrt(max((1.0 - back) ** 2 - (scale * (1.0 - now)) ** 2, 0.0))
-        return scale * x + top_up * fresh
-
     @torch.no_grad()
     def sample(
         self,
         inputs: Conditioning,
-        steps: int = 16,
-        method: str = "euler",
+        steps: int = 8,
         cfg_scale: float = 1.0,
         noise: Optional[torch.Tensor] = None,
         callback: Optional[Callable[[], None]] = None,
-        content_guidance: float = 0.0,
-        guidance_rescale: float = 0.0,
-        temperature: float = 1.0,
-        start: Optional[float] = None,
-        guidance_interval: tuple = (0.0, 1.0),
-        rescale_mode: str = "global",
-        schedule: str = "uniform",
-        churn: float = 0.0,
-        churn_noise: Optional[Callable[[int], torch.Tensor]] = None,
         start_mel: Optional[torch.Tensor] = None,
     ):
         """Integrate the ODE from ``noise`` (drawn when None) to a normalised
-        mel, [B, channels, T]; from the aux decoder's mel under ``t_start``.
-        ``callback`` is called after every step.
+        mel, [B, channels, T], in ``steps`` steps; ``callback`` is called
+        after each.
 
-        Guidance, as in RIFT-SVC: ``cfg_scale`` pushes away from the null
-        speaker (1 is off), ``content_guidance`` away from the same content
-        blurred to a quarter of its frame rate (0 is off), which sharpens the
-        articulation. ``guidance_rescale`` pulls the guided velocity's spread
-        back toward the unguided one's, against oversaturation, over the whole
-        input (``rescale_mode`` "global") or per frame ("frame").
-        ``guidance_interval`` is the ``[from, until)`` flow time both guidances
-        apply in (closed at 1); outside it only the plain pass runs.
+        Each step is the explicit midpoint rule, two passes of the network,
+        on ``time_grid``'s steps closer together towards the mel. At the same
+        number of passes it lands nearer the converged ODE than Euler (4.6x
+        at 16 passes), Adams-Bashforth 2 (1.8x) or Heun, whose last pass reads
+        the field at t = 1, where it bends most. A model trained with mean
+        flow takes instead one pass per even step, of its mean velocity.
 
-        ``temperature`` scales the starting noise. ``start`` is the flow time
-        sampling begins at, from the aux decoder's mel; None, or anything
-        before the model's own ``t_start``, is that start, and it is ignored
-        without an aux decoder. ``start_mel``
-        [B, channels, T] stands in for the aux decoder's mel there, as the real
-        mel does to tell the flow's error from the aux decoder's. ``schedule``
-        is one of ``SCHEDULES``. The "mean" ``method`` takes any number of
-        steps, one included. It takes ``cfg_scale`` as the scale the network
-        was trained to read, in the one pass; the content guidance applies to
-        it as it is, though it was not trained under it.
-
-        ``churn`` makes the sampler stochastic, as EDM's: before each step the
-        state is re-noised back ``churn`` times that step's length (never
-        before the trained ``t_start``), and the step then covers the longer
-        span; 0 is the plain ODE. ``churn_noise(step)`` gives that step's fresh
-        noise, drawn when None.
+        ``cfg_scale`` is classifier-free guidance on the speaker (1 is off;
+        see ``Guidance``); a mean-flow model that reads the scale takes it in
+        its one pass. Under ``t_start`` sampling starts there from the aux
+        decoder's mel, or from ``start_mel`` [B, channels, T] in its stead,
+        as the real mel does to tell the flow's error from the aux decoder's.
         """
-        if method not in SAMPLERS:
-            raise ValueError(f"method must be one of {SAMPLERS}, not {method!r}.")
-        if method == "mean" and self.backbone.span_mlp is None:
-            raise ValueError("The mean sampler needs a model trained with mean flow.")
-        if rescale_mode not in RESCALE_MODES:
-            raise ValueError(f"rescale_mode must be one of {RESCALE_MODES}, not {rescale_mode!r}.")
         batch, frames = inputs.content.shape[:2]
         mask = inputs.mask
+        mean = self.backbone.span_mlp is not None
         # The mean velocity under a speaker guidance scale is one pass of a
         # network that reads the scale.
         scale = None
-        if method == "mean" and self.backbone.guide_mlp is not None and cfg_scale != 1.0:
+        if mean and self.backbone.guide_mlp is not None and cfg_scale != 1.0:
             scale = torch.full((batch,), float(cfg_scale), device=mask.device)
             cfg_scale = 1.0
-        guidance = Guidance(
-            cfg_scale, content_guidance, guidance_rescale, rescale_mode,
-            tuple(float(value) for value in guidance_interval),
-        )
+        guidance = Guidance(float(cfg_scale))
 
-        # Each guided variant rides along in the batch, after the plain pass.
-        variants = guidance.variants(inputs, self.speaker_count)
-        count = len(variants)
+        # The null speaker's pass rides along in the batch, after the plain one.
+        speakers = guidance.variants(inputs, self.speaker_count)
+        count = len(speakers)
 
         def repeat(value):
             return None if value is None else value.repeat(count, *([1] * (value.dim() - 1)))
 
-        stacked = inputs.map(repeat)._replace(
-            content=torch.cat([content for content, _ in variants]),
-            speaker=torch.cat([speaker for _, speaker in variants]),
-        )
+        stacked = inputs.map(repeat)._replace(speaker=torch.cat(speakers))
         cond = self.encoder(stacked)
         voice = self.encoder.voice(stacked.speaker)
 
         def velocity(x, t, span=None):
-            active = guidance.active(float(t[0]))
-            read = scale if active else None
-            if count == 1 or not active:
-                return self.backbone(x, t, cond[:batch], mask, voice[:batch], span, read)
-            passes = self.backbone(repeat(x), repeat(t), cond, stacked.mask, voice, repeat(span), repeat(read))
+            t = t.expand(batch)
+            if count == 1:
+                return self.backbone(x, t, cond, mask, voice, span, scale)
+            passes = self.backbone(repeat(x), repeat(t), cond, stacked.mask, voice, repeat(span), repeat(scale))
             return guidance.combine(passes.chunk(count), mask)
 
         if noise is None:
             noise = torch.randn((batch, self.channels, frames), device=inputs.content.device)
-        noise = noise * float(temperature)
-        if start_mel is not None:
-            start_mel = self._encode(start_mel)
-        elif self.starts_from_aux:
-            start_mel = self.aux(cond[:batch], mask, voice[:batch])
-        x, t0 = self._start(noise, start_mel, mask, start)
-        times = time_grid(schedule, max(1, int(steps)), t0, x.device)
+        x, t0 = noise * mask, 0.0
+        if self.starts_from_aux:
+            start_mel = self.aux(cond[:batch], mask, voice[:batch]) if start_mel is None else self._encode(start_mel)
+            t0 = self.t_start
+            x = ((1.0 - t0) * noise + t0 * start_mel) * mask
+        times = time_grid(max(1, int(steps)), t0, x.device, dense_end=not mean)
         for index in range(times.shape[0] - 1):
-            now = float(times[index])
-            back = max(self.t_start, now - float(churn) * float(times[index + 1] - times[index]))
-            if churn > 0 and 0 < back < now:
-                fresh = torch.randn_like(x) if churn_noise is None else churn_noise(index)
-                x = self._renoise(x, now, back, float(temperature) * fresh) * mask
-                now = back
-            t = torch.full((batch,), now, device=x.device, dtype=times.dtype)
-            dt = times[index + 1] - now
-            v = velocity(x, t, dt.expand(batch) if method == "mean" else None)
-            if method == "heun":
-                v_next = velocity(x + dt * v, times[index + 1].expand(batch))
-                v = 0.5 * (v + v_next)
-            x = x + dt * v
+            now, after = times[index], times[index + 1]
+            h = after - now
+            if mean:
+                x = x + h * velocity(x, now, h.expand(batch))
+            else:
+                x = x + h * velocity(x + 0.5 * h * velocity(x, now), now + 0.5 * h)
             if callback is not None:
                 callback()
         return self._decode(x) * mask
-
 
 def resize_speakers(state_dict: dict, speaker_count: int) -> dict:
     """Fit a checkpoint's speaker table to ``speaker_count`` speakers.

@@ -47,9 +47,12 @@ EMBEDDER_CHUNK = 1500
 EMBEDDER_RATE = 50
 EMBEDDER_STRIDE = 320
 EMBEDDER_FIELD = 400
-#: Frames per flow pass, and the overlap crossfaded between passes.
+#: Frames per flow pass, and the overlap crossfaded between passes. The
+#: network reads about 75 frames either side of a frame, so the overlap holds
+#: each pass's edge out of the other's: at 256 a join is within 0.002 of an
+#: unsplit pass, at 100 within 0.025 (log-mel RMS).
 FLOW_CHUNK = 3000
-FLOW_OVERLAP = 100
+FLOW_OVERLAP = 256
 #: Frames per vocoder pass, the context rendered on each side, and the
 #: crossfade at each join: every pass starts its sine at phase zero, so a hard
 #: join would click.
@@ -57,6 +60,10 @@ VOCODER_CHUNK = 6000
 VOCODER_MIN_CHUNK = 375
 VOCODER_CONTEXT = 50
 VOCODER_CROSSFADE = 4
+#: Frames before each nominal join searched for the quietest one, an
+#: unvoiced one before any voiced: two passes' pulses are out of phase there,
+#: and their crossfade loses 2 dB in a vowel against 0.2 to 0.6 dB in a pause.
+VOCODER_JOIN_SEARCH = 100
 #: High-pass on the input: a sub-bass pop would set the peak the input is
 #: normalised to and read as a loud frame of the energy input.
 INPUT_HIGHPASS_HZ = 40.0
@@ -105,32 +112,16 @@ class IndexOptions:
 class SamplingOptions:
     """``RectifiedFlow.sample``'s arguments, under its names."""
 
-    steps: int = 16
-    method: str = "euler"
+    steps: int = 8
     cfg_scale: float = 1.0
-    content_guidance: float = 0.1
-    guidance_rescale: float = 0.7
-    rescale_mode: str = "global"
-    guidance_interval: tuple = (0.0, 1.0)
-    temperature: float = 1.0
-    schedule: str = "uniform"
-    churn: float = 0.0
-    start: Optional[float] = None
 
     def describe(self) -> str:
-        return (
-            f"{self.steps} {self.method} steps, {self.schedule} schedule, temperature {self.temperature:g}"
-            + (f", churn {self.churn:g}" if self.churn > 0 else "")
-            + (f", start {self.start:g}" if self.start is not None and self.start > 0 else "")
-        )
+        return f"{self.steps} midpoint steps"
 
-    def describe_guidance(self) -> str:
-        guide_from, guide_until = self.guidance_interval
-        return (
-            f"speaker {self.cfg_scale:g}, content {self.content_guidance:g}, "
-            f"rescale {self.guidance_rescale:g} ({self.rescale_mode}), "
-            f"t in [{guide_from:g}, {guide_until:g})"
-        )
+    def describe_guidance(self, speakers: int) -> str:
+        if speakers < 2:
+            return "off (one speaker)"
+        return f"speaker {self.cfg_scale:g}" if self.cfg_scale != 1.0 else "off"
 
 
 class RectifiedConverter:
@@ -309,9 +300,14 @@ class RectifiedConverter:
         share = aperiodicity(full, rate, source_f0, frames)
         voiced = source_f0 > 0
         if breathiness_strength < 1 and voiced.any():
-            # Voiced frames only: the unvoiced ones are the consonants.
+            # Voiced frames only: the unvoiced ones are the consonants. Only
+            # the breathier than usual are pulled back: pulling the clearer
+            # ones up as well made the whole voice breathier. On a sung test,
+            # 0.5 halves the voiced frames heard as rough and leaves the rest
+            # clearer than at 1, where scaling both ways left them murkier.
             usual = share[voiced].median()
-            share = torch.where(voiced, usual + float(breathiness_strength) * (share - usual), share)
+            pulled = usual + float(breathiness_strength) * (share - usual)
+            share = torch.where(voiced & (share > usual), pulled, share)
         breathiness = smooth_curve(share)
         strain = None
         if self.flow.encoder.tension is not None and tension_strength > 0:
@@ -342,8 +338,9 @@ class RectifiedConverter:
     def _sample_mel(self, inputs: Conditioning, options: SamplingOptions):
         """Normalised mel [1, n_mels, T], in overlapping passes crossfaded."""
         frames = inputs.content.shape[1]
+        # The null speaker of a one-speaker fine-tune is the pretrain's, not trained on this voice.
+        cfg_scale = options.cfg_scale if self.flow.speaker_count > 1 else 1.0
         noise = torch.randn(1, self.flow.channels, frames, device=self.device)
-        churn_seed = int(torch.randint(2**31 - 1, ()))
         mel = torch.zeros_like(noise)
         weight = torch.zeros(1, 1, frames, device=self.device)
         passes = 1 + max(0, -(-(frames - FLOW_CHUNK) // (FLOW_CHUNK - FLOW_OVERLAP)))
@@ -351,28 +348,21 @@ class RectifiedConverter:
             start = 0
             while start < frames:
                 stop = self._flow_pass(
-                    inputs, options, noise, mel, weight, start, lambda: progress.advance(task), churn_seed
+                    inputs, options.steps, cfg_scale, noise, mel, weight, start, lambda: progress.advance(task)
                 )
                 if stop == frames:
                     break
                 start = stop - FLOW_OVERLAP
         return mel / weight.clamp_min(1e-4)
 
-    def _flow_pass(self, inputs: Conditioning, options: SamplingOptions, noise, mel, weight, start,
-                   callback, churn_seed):
+    def _flow_pass(self, inputs: Conditioning, steps, cfg_scale, noise, mel, weight, start, callback):
         """One flow pass from ``start``, added into ``mel`` and ``weight`` with
         its crossfade ramps; returns where it stopped."""
         frames = inputs.content.shape[1]
         stop = min(frames, start + FLOW_CHUNK)
-
-        def churn_noise(step):
-            # Drawn over the whole input so overlapping passes share it.
-            generator = torch.Generator(self.device).manual_seed(churn_seed + step)
-            return torch.randn(noise.shape, generator=generator, device=self.device)[..., start:stop]
-
         part = self.flow.sample(
-            inputs.crop(start, stop), noise=noise[..., start:stop], callback=callback,
-            churn_noise=churn_noise, **vars(options),
+            inputs.crop(start, stop), steps=steps, cfg_scale=cfg_scale, noise=noise[..., start:stop],
+            callback=callback,
         )
         ramp = torch.ones(stop - start, device=self.device)
         fade = min(FLOW_OVERLAP, stop - start)
@@ -394,11 +384,11 @@ class RectifiedConverter:
         chunk = self.vocoder_chunk
         while True:
             output = torch.zeros(frames * hop, device=self.device)
-            starts = range(0, frames, chunk)
+            bounds = self._joins(mel, f0, chunk)
             try:
-                with progress_task(len(starts), "Rendering", disable=len(starts) < 2) as (progress, task):
-                    for start in starts:
-                        self._vocoder_pass(mel, f0, output, start, half, chunk)
+                with progress_task(len(bounds) - 1, "Rendering", disable=len(bounds) < 3) as (progress, task):
+                    for start, stop in zip(bounds, bounds[1:]):
+                        self._vocoder_pass(mel, f0, output, start, stop, half)
                         progress.advance(task)
                 # Kept for the next conversions with this vocoder.
                 self.vocoder_chunk = chunk
@@ -412,12 +402,27 @@ class RectifiedConverter:
             chunk = max(VOCODER_MIN_CHUNK, chunk // 2)
             warning(f"The vocoder ran out of memory; rendering {chunk} frames per pass.", tag="[RECTIFIED]")
 
-    def _vocoder_pass(self, mel, f0, output, start, half, chunk):
-        """Render one pass from ``start`` and add it into ``output``, faded in
-        and out over ``half`` samples either side of its joins."""
+    def _joins(self, mel, f0, chunk) -> list:
+        """Where the passes of at most ``chunk`` frames start and stop: each
+        join at the quietest of the ``VOCODER_JOIN_SEARCH`` frames before
+        where it would fall, an unvoiced one when there is one."""
+        frames = mel.shape[-1]
+        bins = int(self.vocoder_config["data"]["n_mels"])
+        loudness = mel[0, :bins].float().exp().mean(0)
+        # Above every unvoiced frame's: a voiced frame is chosen only when no unvoiced one is near.
+        loudness = loudness + (f0[0] > 0).float() * (loudness.max() + 1.0)
+        bounds = [0]
+        while frames - bounds[-1] > chunk:
+            nominal = bounds[-1] + chunk
+            first = max(bounds[-1] + 1, nominal - VOCODER_JOIN_SEARCH)
+            bounds.append(first + int(loudness[first:nominal].argmin()))
+        return bounds + [frames]
+
+    def _vocoder_pass(self, mel, f0, output, start, stop, half):
+        """Render frames ``start`` to ``stop`` and add them into ``output``,
+        faded in and out over ``half`` samples either side of their joins."""
         hop = self.vocoder_config["data"]["hop_length"]
         frames = mel.shape[-1]
-        stop = min(frames, start + chunk)
         left = max(0, start - VOCODER_CONTEXT)
         right = min(frames, stop + VOCODER_CONTEXT)
         audio = self.vocoder(mel[..., left:right], f0[:, left:right])[0, 0].float()
@@ -444,7 +449,7 @@ class RectifiedConverter:
         export_format: str = "WAV",
         formant_shift: float = 0.0,
         tension_strength: float = 1.0,
-        breathiness_strength: float = 1.0,
+        breathiness_strength: float = 0.5,
         split_audio: bool = False,
         silence_gate_db: float = -60.0,
         content_context: float = 2.0,
@@ -470,7 +475,8 @@ class RectifiedConverter:
         from the pitch. ``tension_strength`` scales how far the input's
         tension, its departure from its own usual, carries over; ignored by a
         model without the input. ``breathiness_strength`` scales how far the
-        breathiness of the input's voiced frames departs from their median.
+        input's voiced frames that are breathier than their median depart
+        from it, against a rough or hoarse output.
         ``content_context`` is the seconds of audio each content pass sees
         either side.
 
@@ -511,7 +517,7 @@ class RectifiedConverter:
                     ("Pitch", pitch.describe()),
                     ("Pitch cleanup", pitch.describe_cleanup()),
                     ("Sampling", sampling.describe()),
-                    ("Guidance", sampling.describe_guidance()),
+                    ("Guidance", sampling.describe_guidance(int(self.flow_meta["speaker_count"]))),
                     ("Content context", f"{content_context:g} s"),
                     ("Formant shift", f"{formant_shift:+g} st"),
                     ("Tension", f"{tension_strength:g}" if self.flow.encoder.tension is not None else "not in this model"),

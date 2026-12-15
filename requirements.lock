@@ -298,8 +298,9 @@ scipy==1.15.0
     #   torchcrepe
 semantic-version==2.10.0
     # via gradio
-setuptools==82.0.0
+setuptools==80.10.2
     # via
+    #   -r requirements.txt
     #   tensorboard
     #   torch
 shellingham==1.5.4

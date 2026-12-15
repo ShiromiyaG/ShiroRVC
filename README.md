@@ -33,9 +33,12 @@ pipeline splits them:
 - **A vocoder** turns that mel into audio. It has no speaker input, so one good
   vocoder renders every voice model. You do not retrain it per voice.
 
-The vocoder is ChouwaGAN: a frame-rate network that predicts the gains of a
-phase-aligned pulse train and of noise, synthesised by overlap-add, so nothing
-runs at the audio rate. An experiment picks its sample rate when its dataset is
+The default vocoder is Nagi2 (`nagi2_44.1k_hop512_128bin_vocoder.pth`,
+downloaded with the other prerequisites): a source-filter vocoder that shapes
+pulses at the pitch and noise through filters it predicts from the mel.
+ChouwaGAN (a frame-rate network that predicts the gains of a phase-aligned pulse
+train and of noise, synthesised by overlap-add), Nagi and PC-NSF-HiFiGAN are
+downloaded alongside it. An experiment picks its sample rate when its dataset is
 preprocessed: 32, 40, 44.1 or 48 kHz, each with its own mel (128 bins from 0 Hz
 to Nyquist) and its own vocoder recipe. 44.1 kHz has a hop of 512; the others
 have a 10 ms hop, the content's own frame rate, and repeat each content frame

@@ -203,7 +203,7 @@ class RectifiedPage(Page):
     def _build_inference_settings(self, card: Card) -> None:
         self.pitch = SliderSpin(-24, 24, 1, decimals=0, value=0)
         self.f0_method = _combo(catalog.F0_METHODS, "rmvpe")
-        self.steps = SliderSpin(1, 64, 1, decimals=0, value=16)
+        self.steps = SliderSpin(1, 64, 1, decimals=0, value=8)
         self.cfg_scale = SliderSpin(1.0, 5.0, 0.1, decimals=1, value=1.0)
         self.index_rate = SliderSpin(0, 1, 0.01, decimals=2, value=0.5)
         self.protect = SliderSpin(0, 0.5, 0.01, decimals=2, value=0.33)
@@ -211,11 +211,14 @@ class RectifiedPage(Page):
         card.add(Field(_("Pitch (semitones)"), self.pitch, _("12 = one octave up, -12 = one octave down.")))
         card.add_row(
             Field(_("Pitch algorithm"), self.f0_method, _("rmvpe is the recommended default.")),
-            Field(_("Steps"), self.steps, _("ODE steps from noise to mel. More is slower and usually cleaner.")),
+            Field(_("Steps"), self.steps,
+                  _("ODE steps from noise to mel, two model passes each. More is slower and closer to "
+                    "what the model learned; a mean-flow model takes one pass each.")),
         )
         card.add_row(
             Field(_("Speaker guidance"), self.cfg_scale,
-                  _("Classifier-free guidance on the speaker. 1 turns it off.")),
+                  _("Classifier-free guidance on the speaker of a multi-speaker model; a one-speaker "
+                    "model ignores it. 1 turns it off.")),
             Field(_("Search feature ratio"), self.index_rate, _("Index influence.")),
             Field(_("Protect"), self.protect, _("Shields voiceless consonants from the index.")),
         )
@@ -229,7 +232,7 @@ class RectifiedPage(Page):
         self.formant_shift = SliderSpin(-5, 5, 0.5, decimals=1, value=0.0)
         self.f0_median = SliderSpin(0, 10, 1, decimals=0, value=0)
         self.tension_strength = SliderSpin(0, 1, 0.05, decimals=2, value=1.0)
-        self.breathiness_strength = SliderSpin(0, 1, 0.05, decimals=2, value=1.0)
+        self.breathiness_strength = SliderSpin(0, 1, 0.05, decimals=2, value=0.5)
         self.f0_octave_fix = Toggle(
             _("Fix octave errors"),
             _("Folds pitch that jumps an octave away from its surroundings back into place."),
@@ -249,46 +252,9 @@ class RectifiedPage(Page):
         )
         advanced.add(
             Field(_("Breathiness"), self.breathiness_strength,
-                  _("How far the breathiness of the input's voiced frames carries over. "
-                    "0 holds them at the input's usual. Consonants are left alone.")),
-        )
-
-        advanced.add_group(_("Sampling"))
-        self.sampler = _combo(catalog.RECTIFIED_SAMPLERS)
-        self.schedule = _combo(catalog.RECTIFIED_SCHEDULES)
-        self.noise_temperature = SliderSpin(0.0, 1.5, 0.05, decimals=2, value=1.0)
-        self.flow_start = SliderSpin(0.0, 0.95, 0.05, decimals=2, value=0.0)
-        advanced.add_row(
-            Field(_("Sampler"), self.sampler, _("Heun costs two model passes per step. Mean takes any number "
-                                                "of steps, 1 or 2 being where it pays, and needs a "
-                                                "model trained with mean flow.")),
-            Field(_("Step schedule"), self.schedule,
-                  _("Sway puts more steps early; logit-normal puts more mid-way.")),
-        )
-        advanced.add_row(
-            Field(_("Noise temperature"), self.noise_temperature,
-                  _("Scale of the starting noise. 1 is what the model was trained on.")),
-            Field(_("Flow start"), self.flow_start,
-                  _("Flow time sampling starts from, on the aux decoder's mel. 0 uses the model's own.")),
-        )
-
-        advanced.add_group(_("Guidance"))
-        self.content_guidance = SliderSpin(0.0, 1.0, 0.05, decimals=2, value=0.0)
-        self.guidance_from = SliderSpin(0.0, 1.0, 0.05, decimals=2, value=0.0)
-        self.guidance_until = SliderSpin(0.0, 1.0, 0.05, decimals=2, value=1.0)
-        self.guidance_rescale = SliderSpin(0.0, 1.0, 0.05, decimals=2, value=0.7)
-        self.rescale_mode = _combo(catalog.RECTIFIED_RESCALE_MODES)
-        advanced.add(Field(_("Content guidance"), self.content_guidance,
-                           _("Pushes away from a blurred copy of the content. 0 turns it off.")))
-        advanced.add_row(
-            Field(_("Guidance from"), self.guidance_from, _("Flow time (0 noise, 1 mel) guidance starts at.")),
-            Field(_("Guidance until"), self.guidance_until, _("Flow time guidance stops at.")),
-        )
-        advanced.add_row(
-            Field(_("Guidance rescale"), self.guidance_rescale,
-                  _("Pulls guided output back to the unguided level.")),
-            Field(_("Rescale over"), self.rescale_mode,
-                  _("Global measures the whole pass, silences included; frame measures per frame.")),
+                  _("How far the input's breathier-than-usual voiced frames carry their breathiness "
+                    "over. Lower it when the output sounds rough or hoarse; 0 holds them at the "
+                    "input's usual. Clear frames and consonants are left alone.")),
         )
 
         advanced.add_group(_("Index retrieval"))
@@ -334,7 +300,6 @@ class RectifiedPage(Page):
             "pitch": int(self.pitch.value()),
             "f0_method": self.f0_method.text(),
             "steps": int(self.steps.value()),
-            "sampler": self.sampler.text(),
             "cfg_scale": self.cfg_scale.value(),
             "f0_autotune": self.autotune.isChecked(),
             "f0_autotune_strength": self.autotune_strength.value(),
@@ -346,16 +311,8 @@ class RectifiedPage(Page):
             "index_continuity": self.index_continuity.value(),
             "protect": self.protect.value(),
             "formant_shift": self.formant_shift.value(),
-            "content_guidance": self.content_guidance.value(),
-            "guidance_rescale": self.guidance_rescale.value(),
             "split_audio": self.split_audio.isChecked(),
             "silence_gate_db": self.silence_gate_db.value(),
-            "noise_temperature": self.noise_temperature.value(),
-            "flow_start": self.flow_start.value(),
-            "guidance_from": self.guidance_from.value(),
-            "guidance_until": self.guidance_until.value(),
-            "rescale_mode": self.rescale_mode.text(),
-            "schedule": self.schedule.text(),
             "f0_median": int(self.f0_median.value()),
             "f0_octave_fix": self.f0_octave_fix.isChecked(),
             "content_context": self.content_context.value(),
@@ -656,9 +613,8 @@ class RectifiedPage(Page):
         self.flow_cache.setChecked(True)
         self.flow_mean = Toggle(
             _("Mean flow"),
-            _("Also train the mean velocity (MeanFlow), which the mean sampler takes in any number of "
-              "steps, one included. The other samplers work as before. A resumed run keeps what it "
-              "started with."),
+            _("Also train the mean velocity (MeanFlow), which inference then takes in any number of "
+              "steps, one included. A resumed run keeps what it started with."),
         )
         self.flow_mean.setChecked(True)
         advanced.add(self.flow_compile, self.flow_compile_mode_field, self.flow_cache, self.flow_mean,

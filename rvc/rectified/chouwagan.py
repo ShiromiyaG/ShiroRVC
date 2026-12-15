@@ -814,12 +814,17 @@ class ChouwaGAN(nn.Module):
 
     def _roughness(self, batch, samples, device):
         """[B, T] unit-RMS noise band-limited to ``roughness_hz``: the slow,
-        irregular modulation of a rough or growled voice."""
-        spectrum = torch.fft.rfft(torch.randn(batch, samples, device=device))
-        freqs = torch.fft.rfftfreq(samples, 1 / self.sample_rate, device=device)
+        irregular modulation of a rough or growled voice. Drawn over a power
+        of two and cut: cuFFT plans an inference pass's length, millions of
+        samples with large prime factors, in a workspace it often cannot
+        allocate."""
+        length = 1 << (samples - 1).bit_length()
+        spectrum = torch.fft.rfft(torch.randn(batch, length, device=device))
+        freqs = torch.fft.rfftfreq(length, 1 / self.sample_rate, device=device)
         band = (freqs >= self.roughness_hz[0]) & (freqs <= self.roughness_hz[1])
-        modulation = torch.fft.irfft(spectrum * band, n=samples)
-        return modulation * modulation.square().mean(-1, keepdim=True).clamp(min=1e-12).rsqrt()
+        modulation = torch.fft.irfft(spectrum * band, n=length)
+        modulation = modulation * modulation.square().mean(-1, keepdim=True).clamp(min=1e-12).rsqrt()
+        return modulation[:, :samples]
 
     def _phase_spread(self, spread):
         """Unit-mean-power random phases [B, bins, steps] for ``spread``
@@ -1408,16 +1413,21 @@ class EnvelopeDiscriminator(nn.Module):
     over the clip (the level is the spectral losses'), at 1 / ``downsample``
     of the rate, through narrow strided convs. Magnitude only: on the raw
     waveform the top is ~40 dB under the low band, and a multi-band view with
-    phase was seen to kill the generator."""
+    phase was seen to kill the generator. With ``modulation_hz``, each
+    envelope is low-passed there before the decimation, so a wide-band
+    envelope's fast motion does not fold into the slow one the head reads;
+    narrow low bands need a ``ramp_hz`` well under their width."""
 
     def __init__(self, sample_rate, band_edges_hz, downsample=4, channels=(32, 64, 128, 128, 128),
-                 strides=(2, 2, 2, 2, 1), kernel_size=9, ramp_hz=500.0, use_san=False):
+                 strides=(2, 2, 2, 2, 1), kernel_size=9, ramp_hz=500.0, modulation_hz=0.0, use_san=False):
         super().__init__()
         self.use_san = bool(use_san)
         self.sample_rate = float(sample_rate)
         self.band_edges = sorted(float(hz) for hz in band_edges_hz)
         self.downsample = int(downsample)
         self.ramp_hz = float(ramp_hz)
+        # Cut below 0.4x of the decimated rate, a quarter of the cut wide.
+        self.modulation_hz = min(float(modulation_hz), 0.4 * self.sample_rate / self.downsample)
         self.convs = nn.ModuleList()
         in_channels = len(self.band_edges) - 1
         for out_channels, stride in zip(channels, strides):
@@ -1453,6 +1463,12 @@ class EnvelopeDiscriminator(nn.Module):
             spectrum = torch.fft.rfft(x).unsqueeze(1) * (2 * self._masks(freqs))
             analytic = torch.fft.ifft(spectrum, n=samples)
             envelope = (analytic.real.square() + analytic.imag.square() + 1e-12).sqrt()
+            if self.modulation_hz > 0:
+                width = self.modulation_hz / 4
+                lowpass = 0.5 + 0.5 * torch.cos(
+                    math.pi * ((freqs - (self.modulation_hz - width)) / width).clamp(0, 1)
+                )
+                envelope = torch.fft.irfft(torch.fft.rfft(envelope) * lowpass, n=samples).clamp(min=0)
             envelope = F.avg_pool1d(envelope, self.downsample)
             log = torch.log(envelope + 1e-3 * envelope.mean(-1, keepdim=True) + 1e-8)
             x = F.leaky_relu(self.convs[0]((log - log.mean(-1, keepdim=True)).unsqueeze(-1)), 0.1)
@@ -1472,6 +1488,11 @@ def build_families(settings: dict, sample_rate: int) -> dict:
     compression's slope, which otherwise sends most of the MRD's gradient to
     quiet bins."""
     san = bool(settings.get("use_san", False))
+    for prefix in ("mrd", "phase"):
+        # zip would drop the heads past the shortest list without a word.
+        lengths = {len(settings.get(f"{prefix}_{key}") or ()) for key in ("fft_sizes", "hop_sizes", "win_lengths")}
+        if len(lengths) > 1:
+            raise ValueError(f"{prefix}_fft_sizes, {prefix}_hop_sizes and {prefix}_win_lengths differ in length")
     spectral = dict(
         compression=settings.get("mrd_compression", 0.3),
         floor=settings.get("mrd_floor", COMPRESSION_FLOOR),
@@ -1489,7 +1510,9 @@ def build_families(settings: dict, sample_rate: int) -> dict:
         )
     if settings.get("envelope_bands_hz"):
         families["env"] = Heads([EnvelopeDiscriminator(
-            sample_rate, settings["envelope_bands_hz"], int(settings.get("envelope_downsample", 4)), use_san=san
+            sample_rate, settings["envelope_bands_hz"], int(settings.get("envelope_downsample", 4)),
+            ramp_hz=float(settings.get("envelope_ramp_hz", 500.0)),
+            modulation_hz=float(settings.get("envelope_modulation_hz", 0.0)), use_san=san,
         )])
     if settings.get("phase_fft_sizes"):
         # The magnitude views cannot see how the high harmonics line up in time.

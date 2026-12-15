@@ -1,4 +1,4 @@
-"""Train the mel vocoder of the rectified pipeline, ChouwaGAN or SiFi-GAN, by
+"""Train the mel vocoder of the rectified pipeline, ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2, by
 its recipe (``rvc/configs/rectified/<architecture>/<sample rate>.json``,
 copied into the experiment on first use).
 
@@ -34,7 +34,7 @@ from rvc.lib.terminal import (
     success,
     warning,
 )
-from rvc.rectified import chouwagan, nagi, sifigan, wavehax
+from rvc.rectified import chouwagan, nagi, nagi2, sifigan, wavehax
 from rvc.rectified.common import (
     RectifiedDataset,
     amp_setup,
@@ -76,7 +76,7 @@ AUX_MAX_SHARE = 0.25
 #: Under a compressed magnitude in ``LockedSpectralLoss``: bounds its slope at silence.
 COMPRESSION_FLOOR = 1e-4
 VOCODER_NAMES = {chouwagan.ARCHITECTURE: "ChouwaGAN", sifigan.ARCHITECTURE: "SiFi-GAN", wavehax.ARCHITECTURE: "Wavehax",
-                 nagi.ARCHITECTURE: "Nagi"}
+                 nagi.ARCHITECTURE: "Nagi", nagi2.ARCHITECTURE: "Nagi 2"}
 
 
 def generator_gradient_metrics(net_g):
@@ -92,7 +92,7 @@ def generator_gradient_metrics(net_g):
             group = {"sn": "source", "fn": "filter", "free": "free"}.get(group.partition("_")[0], group)
             groups[{"head": "output", "post_filter": "post_filter", "synthesis": "synthesis", "source": "source",
                     "filter": "filter", "allpass_head": "allpass", "exciter": "exciter",
-                    "ddsp": "ddsp", "free": "free"}.get(group, "decoder")].append(
+                    "ddsp": "ddsp", "free": "free", "extra_head": "output"}.get(group, "decoder")].append(
                 parameter
             )
     metrics = {}
@@ -329,7 +329,7 @@ def build_networks(config: dict, device):
             mel_n_fft=int(data["n_fft"]), mel_win_length=int(data["win_length"]), mel_fmin=float(data["mel_fmin"]),
             mel_fmax=float(data["mel_fmax"]), mel_mean=float(data["mel_mean"]), mel_std=float(data["mel_std"]),
         )
-    if recipe_architecture(settings) == nagi.ARCHITECTURE:
+    if recipe_architecture(settings) in (nagi.ARCHITECTURE, nagi2.ARCHITECTURE):
         # The mel its gains start from, kept in the export as the prior's above.
         hparams.update(mel_fmin=float(data["mel_fmin"]), mel_fmax=float(data["mel_fmax"]),
                        mel_mean=float(data["mel_mean"]), mel_std=float(data["mel_std"]))
@@ -753,8 +753,9 @@ class Adversary:
     """The discriminator and the GAN losses it trains by. ``train_d`` is the
     network as the discriminator update calls it (DDP-wrapped)."""
 
-    def __init__(self, net_d, train_d, settings: dict):
+    def __init__(self, net_d, train_d, settings: dict, sample_rate: float = 0.0):
         self.net = net_d
+        self.sample_rate = float(sample_rate)
         self.train_net = train_d
         d_settings = settings["discriminator"]
         self.hinge = settings.get("gan_loss", "lsgan") == "hinge"
@@ -787,9 +788,36 @@ class Adversary:
         # next to no DC, so a compressed magnitude's DC bin otherwise sends
         # the generator a gradient far larger than anything audible.
         self.remove_dc = bool(d_settings.get("remove_dc", settings.get("remove_dc", False)))
+        # ``d_highpass_hz``: D sees real and generated audio through the same
+        # high-pass, a raised-cosine ramp from 0.7x that frequency up to it.
+        # Recording rumble below ~50 Hz was most of what told a trained Nagi
+        # from the real audio: with it, MRD and MPD heads told them apart at
+        # AUC 1.00 and 0.99, sending 60-75% of their gradient below 60 Hz;
+        # without it, at 0.50 and 0.66. The spectral losses still cover the
+        # band, the mel one from ``loss_fmin``.
+        self.highpass_hz = float(d_settings.get("d_highpass_hz", 0.0))
+        if self.highpass_hz > 0 and not self.sample_rate:
+            raise ValueError("d_highpass_hz needs the sample rate")
+        self._highpass = None
 
     def _input(self, x):
+        if self.highpass_hz > 0:
+            x = self._high_passed(x)
         return x - x.mean(-1, keepdim=True) if self.remove_dc else x
+
+    def _high_passed(self, x):
+        """``x`` [..., T] through the high-pass, in FP32, its ends reflected
+        so the circular filter does not wrap one into the other."""
+        samples = x.shape[-1]
+        pad = min(samples - 1, int(self.sample_rate / self.highpass_hz * 4))
+        padded = F.pad(x.float().reshape(-1, 1, samples), (pad, pad), mode="reflect")
+        length = padded.shape[-1]
+        if self._highpass is None or self._highpass.shape[-1] != length // 2 + 1 or self._highpass.device != x.device:
+            freqs = torch.fft.rfftfreq(length, 1.0 / self.sample_rate, device=x.device)
+            low = 0.7 * self.highpass_hz
+            self._highpass = 0.5 - 0.5 * torch.cos(math.pi * ((freqs - low) / (self.highpass_hz - low)).clamp(0, 1))
+        filtered = torch.fft.irfft(torch.fft.rfft(padded) * self._highpass, n=length)
+        return filtered[..., pad:pad + samples].reshape(x.shape).to(x.dtype)
 
     def describe(self, d_settings: dict) -> str:
         net = self.net
@@ -803,7 +831,7 @@ class Adversary:
             ", one family at a time" if self.branchwise else ""
         ) + (", compiled" if getattr(net, "_compile_enabled", False) else "") + (
             ", DC removed" if self.remove_dc else ""
-        ) + (", relative FM" if self.fm_relative else "") + (
+        ) + (f", high-passed at {self.highpass_hz:g} Hz" if self.highpass_hz > 0 else "") + (", relative FM" if self.fm_relative else "") + (
             f", G's gradient from D capped at {self.adv_balance:g}x the spectral one's" if self.adv_balance > 0
             else ""
         )
@@ -1121,7 +1149,7 @@ def train(ranks: Ranks, spec_path: str) -> None:
     # an armed allreduce would never complete (see rvc/train/train.py).
     train_g = ranks.wrap(net_g)
     train_d = ranks.wrap(net_d)
-    adversary = Adversary(net_d, train_d, settings)
+    adversary = Adversary(net_d, train_d, settings, sample_rate)
     autocast = partial(
         torch.autocast, device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None
     )
@@ -1198,7 +1226,14 @@ def train(ranks: Ranks, spec_path: str) -> None:
                  + (f", n_fft {net_g.n_fft}, {hparams.get('channels', 16)} channels"
                     if isinstance(net_g, wavehax.Wavehax) else "")
                  + (f", control hop {net_g.control_hop}, {net_g.pulse_taps}-tap filters"
-                    if isinstance(net_g, nagi.Nagi) else "")),
+                    if isinstance(net_g, nagi.Nagi) else "")
+                 + ("".join(f", {part}" for part, on in (
+                     ("irregular pulse", getattr(net_g, "irregular_source", False)),
+                     ("breath noise", getattr(net_g, "breath_noise", False)),
+                     ("peak mel shortcut", getattr(net_g, "peak_shortcut", False)),
+                     ("unvoiced free headroom", getattr(net_g, "free_headroom", None) is not None),
+                     ("f0 refined on the mel", getattr(net_g, "mel_f0", False)),
+                     ("cycle-synchronous controls", getattr(net_g, "cycle_controls", False))) if on))),
                 ("Clips", f"{len(dataset)} ({len(loader)} steps per epoch)"
                  + (f", {held_out} held out" if held_out else "")),
                 ("Batch size", batch_size),

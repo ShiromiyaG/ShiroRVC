@@ -18,25 +18,17 @@ msgstr "# Extrator de checkpoint ⚙️"
 
 msgid ""
 "# Extract a bundle\n"
-"Writes each model back out as `<name>/<name>.pth` and `<name>.index`, the layout Applio pairs by name. Copy those folders into Applio's `logs/`."
+"Writes each RVC model back out as `<name>/<name>.pth` and `<name>.index`, the layout Applio pairs by name. Copy those folders into Applio's `logs/`. Rectified flows go to `flow/<name>.pth`, where the Rectified tab finds them."
 msgstr ""
-"# Extrair um bundle\n"
-"Grava cada modelo de volta como `<nome>/<nome>.pth` e `<nome>.index`, o formato que o Applio pareia pelo nome. Copie essas pastas para o `logs/` do Applio."
 
 msgid ""
 "# Model Bundle Maker\n"
-"Combine one or more RVC `.pth` models into a compressed `{extension}` bundle.\n"
+"Combine one or more RVC `.pth` models or rectified-flow exports into a compressed `{extension}` bundle. A flow's vocoder is referenced by name, not stored.\n"
 "\n"
 "- Speaker names come from the `.pth` filenames.\n"
 "- Each `.index` goes to the model it is named after: the same name, else the model's name without `_<N>e_<N>s` -- `voz_10e_850s.pth` takes `voz.index`, or a lone `voz_spk0.index`.\n"
 "- Single Index binds one uploaded index to every model.\n"
 msgstr ""
-"# Criador de pacotes de modelo\n"
-"Combine um ou mais modelos RVC `.pth` em um pacote `{extension}` comprimido.\n"
-"\n"
-"- Os nomes dos locutores vêm dos nomes dos arquivos `.pth`.\n"
-"- Cada `.index` vai para o modelo cujo nome ele segue: o mesmo nome, ou o nome do modelo sem `_<N>e_<N>s` -- `voz_10e_850s.pth` recebe `voz.index`, ou um `voz_spk0.index` quando houver só um.\n"
-"- Index único vincula um index enviado a todos os modelos.\n"
 
 msgid "## Download Model"
 msgstr "## Baixar modelo"
@@ -77,6 +69,9 @@ msgstr "0 sorteia uma seed nova a cada execução."
 msgid "0 to ∞ separated by -"
 msgstr "0 a ∞ separados por -"
 
+msgid "0 uses the config's rate."
+msgstr ""
+
 msgid "1 keeps the output's own dynamics; 0 copies the input's."
 msgstr "1 mantém a dinâmica da própria saída; 0 copia a da entrada."
 
@@ -85,6 +80,9 @@ msgstr "1 · Modelo"
 
 msgid "1. Generator network checkpoint (.pth)"
 msgstr "1. Checkpoint da rede geradora (.pth)"
+
+msgid "10 ms frames either side of each voiced frame, against jitter. 0 turns it off."
+msgstr ""
 
 msgid "12 = one octave up, -12 = one octave down."
 msgstr "12 = uma oitava acima, -12 = uma oitava abaixo."
@@ -101,6 +99,9 @@ msgstr "3 · Extrair características"
 msgid "4 · Train"
 msgstr "4 · Treinar"
 
+msgid "4 · Voice model"
+msgstr ""
+
 msgid "5 · Index"
 msgstr "5 · Index"
 
@@ -110,8 +111,17 @@ msgstr "Um .srvc dentro de logs/, ou digite um caminho."
 msgid "A bundle"
 msgstr "Bundle"
 
+msgid "A custom pretrained flow"
+msgstr ""
+
 msgid "A dataset folder"
 msgstr "Pasta do dataset"
+
+msgid "A file name, or a folder. The extension picks the export format."
+msgstr ""
+
+msgid "A flow model"
+msgstr ""
 
 msgid "A folder under logs/ that already has a config.json."
 msgstr "Uma pasta em logs/ que já possui um config.json."
@@ -152,6 +162,9 @@ msgstr ""
 "\n"
 "Interromper o treinamento e sair?"
 
+msgid "A vocoder model"
+msgstr ""
+
 msgid "A voice model"
 msgstr "Modelo de voz"
 
@@ -182,11 +195,23 @@ msgstr "Configurações avançadas"
 msgid "Algorithm"
 msgstr "Algoritmo"
 
+msgid "All"
+msgstr ""
+
 msgid "All files"
 msgstr "Todos os arquivos"
 
 msgid "Also export inference weights each save"
 msgstr "Exportar também os pesos de inferência a cada salvamento"
+
+msgid "Also train the mean velocity (MeanFlow), which the Mean sampler takes in any number of steps, one included. The other samplers work as before. A resumed run keeps what it started with."
+msgstr ""
+
+msgid "Also train the mean velocity (MeanFlow), which the mean sampler takes in any number of steps, one included. The other samplers work as before. A resumed run keeps what it started with."
+msgstr ""
+
+msgid "Also used by extraction."
+msgstr ""
 
 msgid "An audio file"
 msgstr "Arquivo de áudio"
@@ -221,8 +246,8 @@ msgstr "E selecione a taxa de amostragem."
 msgid "Applied on the next start. Takes effect immediately when launched with --language, which overrides this setting."
 msgstr "Aplicado na próxima inicialização. Tem efeito imediato quando iniciado com --language, que sobrepõe esta configuração."
 
-msgid "Applies to runs started after this is saved. FP16 and BF16 need a CUDA GPU."
-msgstr "Vale para os treinos iniciados depois de salvar. FP16 e BF16 precisam de uma GPU CUDA."
+msgid "Applies to runs started after this is saved. AUTO picks BF16 on Ampere or newer, FP16 on Volta/Turing, else FP32. A choice the GPU cannot run falls back to the best supported one."
+msgstr ""
 
 msgid "Apply a soft autotune to your inferences, recommended for singing conversions."
 msgstr "Aplica um autotune suave às inferências; recomendado para conversões de canto."
@@ -232,6 +257,9 @@ msgstr "Aplica autotune."
 
 msgid "Apply spectral-gating noise reduction."
 msgstr "Aplica redução de ruído por spectral gating."
+
+msgid "Architecture"
+msgstr ""
 
 msgid "Architecture id"
 msgstr "Id de arquitetura"
@@ -269,6 +297,9 @@ msgstr "Áudio a converter."
 msgid "Auto picks by dataset size."
 msgstr "Automático escolhe pelo tamanho do dataset."
 
+msgid "Auto: runs use the best precision this machine supports, here {p}."
+msgstr ""
+
 msgid "Autocast needs a CUDA GPU, so the setting would do nothing."
 msgstr "O autocast precisa de uma GPU CUDA; sem ela, a opção não faria nada."
 
@@ -283,6 +314,9 @@ msgstr "Intensidade do autotune"
 
 msgid "Autotuning"
 msgstr "Autotune"
+
+msgid "Back to the shipped settings for the experiment's sample rate."
+msgstr ""
 
 msgid "Backdrop: off"
 msgstr "Fundo: desligado"
@@ -314,6 +348,9 @@ msgstr "Tamanho do batch"
 msgid "Batch status."
 msgstr "Status do batch."
 
+msgid "BigVGAN v2's anti-aliased SnakeBeta generator at RefineGAN v2's size, driven by the same multi-harmonic excitation at every stage and trained against RefineGAN v2's discriminators. Needs its own pretrain. 32 kHz only."
+msgstr ""
+
 msgid "Blend"
 msgstr "Misturar"
 
@@ -339,8 +376,17 @@ msgstr ""
 msgid "Both use SoXr. ffmpeg keeps more of the top octave; librosa uses a shorter filter with less pre-ringing on transients."
 msgstr "Ambos usam SoXr. O ffmpeg preserva mais da oitava superior; o librosa usa um filtro mais curto, com menos pre-ringing nos transientes."
 
+msgid "Breathiness"
+msgstr ""
+
 msgid "Bring the chart back."
 msgstr "Mostrar o gráfico de novo."
+
+msgid "Bring the output back to the input's level. Off leaves it at the model's, as an RVC model's output is."
+msgstr ""
+
+msgid "Bring the output to the input's loudness, or to the minimum below when the input is quieter. The model follows the input's dynamics, so without this it can come out much quieter than an RVC model."
+msgstr ""
 
 msgid "Browse"
 msgstr "Procurar"
@@ -351,17 +397,29 @@ msgstr "Procurar predefinições de deslocamento de formantes"
 msgid "Building index…"
 msgstr "Construindo index…"
 
+msgid "Builds the ChouwaGAN vocoder pretrain at the experiment's sample rate, on a large multi-speaker dataset. Not needed to fine-tune a voice: the vocoder has no speaker input, so one pretrain renders every voice at that rate."
+msgstr ""
+
 msgid "Builds the retrieval index used at inference time."
 msgstr "Constrói o index de recuperação usado na inferência."
 
 msgid "Bundle"
 msgstr "Bundle"
 
+msgid "Bundle Model"
+msgstr ""
+
+msgid "Bundle model"
+msgstr ""
+
 msgid "Bundle sub-model"
 msgstr "Submodelo do pacote"
 
 msgid "Bundle voice"
 msgstr "Voz do pacote"
+
+msgid "CPU / GPU settings"
+msgstr ""
 
 msgid "CPU / GPU settings for ' f0 ' and ' features ' extraction."
 msgstr "Configurações de CPU / GPU para a extração de ' f0 ' e ' features '."
@@ -374,6 +432,9 @@ msgstr "Threads de CPU"
 
 msgid "CPU threads used during extraction."
 msgstr "Threads de CPU usadas durante a extração."
+
+msgid "CPU threads used during preprocessing and extraction."
+msgstr ""
 
 msgid "CUDA is not available to the backend; everything will run on CPU."
 msgstr "CUDA não está disponível para o backend; tudo vai rodar na CPU."
@@ -411,6 +472,15 @@ msgstr "Escolha o método de normalização de volume."
 msgid "Choose which GPUs to train on, and enable multi-GPU training."
 msgstr "Escolha em quais GPUs treinar e ative o treinamento multi-GPU."
 
+msgid "ChouwaGAN export at the flow's sample rate. Follows the vocoder the flow was trained with when a file of that name is here."
+msgstr ""
+
+msgid "ChouwaGAN, SiFi-GAN or OpenVPI NSF-HiFiGAN export that renders the flow's mel, at the flow's sample rate."
+msgstr ""
+
+msgid "ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2. Reset to defaults switches the experiment to the shipped recipe of the one chosen here; each trains in its own vocoder_<architecture> folder."
+msgstr ""
+
 msgid "Chunk length (s)"
 msgstr "Duração do bloco (s)"
 
@@ -419,6 +489,18 @@ msgstr "Duração do bloco (s)"
 
 msgid "Chunk length for Simple cutting."
 msgstr "Duração do bloco para o corte Simples."
+
+msgid "Churn"
+msgstr ""
+
+msgid "Classic RVC"
+msgstr ""
+
+msgid "Classifier-free guidance on the speaker. 1 turns it off."
+msgstr ""
+
+msgid "Classifier-free guidance on the speaker. 1 turns it off; higher pushes toward the target voice."
+msgstr ""
 
 msgid "Clean Audio"
 msgstr "Limpar áudio"
@@ -447,11 +529,17 @@ msgstr "Clique no campo para escolher um que já esteja na pasta de pretrains cu
 msgid "Clips per step. Bigger is not better: VRAM is only the ceiling, and 4–8 suits most datasets."
 msgstr "Trechos por passo. Maior não é melhor: a VRAM é só o limite, e 4–8 serve para a maioria dos datasets."
 
-msgid "Combines .pth models, and their indexes, into one compressed .srvc file."
-msgstr "Junta modelos .pth, e seus indexes, num único arquivo .srvc comprimido."
+msgid "Clips per step. Lower it if training runs out of VRAM."
+msgstr ""
+
+msgid "Combines .pth models, and their indexes, into one compressed .srvc file. RVC models and rectified-flow exports both go in; a flow's vocoder is referenced, not stored."
+msgstr ""
 
 msgid "Comma-separated for multi-GPU."
 msgstr "Separados por vírgula para múltiplas GPUs."
+
+msgid "Compile backbone"
+msgstr ""
 
 msgid "Compile mode"
 msgstr "Modo de compilação"
@@ -465,8 +553,32 @@ msgstr "Compilar decodificador do vocoder"
 msgid "Compression level"
 msgstr "Nível de compressão"
 
+msgid "Config"
+msgstr ""
+
 msgid "Config rebuilt."
 msgstr "Config regerada."
+
+msgid "Config status."
+msgstr ""
+
+msgid "Content Context"
+msgstr ""
+
+msgid "Content Guidance"
+msgstr ""
+
+msgid "Content context"
+msgstr ""
+
+msgid "Content features the flow model is conditioned on."
+msgstr ""
+
+msgid "Content features the flow model is conditioned on. The vocoder does not read them: None extracts the pitch alone, and the experiment then cannot train a flow."
+msgstr ""
+
+msgid "Content guidance"
+msgstr ""
 
 msgid "Continuity"
 msgstr "Continuidade"
@@ -480,11 +592,20 @@ msgstr "Converter"
 msgid "Convert a recording to a trained voice."
 msgstr "Converta uma gravação para uma voz treinada."
 
-msgid "Convert audio to a trained voice"
-msgstr "Converte áudio para uma voz treinada"
+msgid "Convert and train with VITS-based RVC models"
+msgstr ""
+
+msgid "Convert and train with the rectified-flow model"
+msgstr ""
 
 msgid "Convert folder"
 msgstr "Converter pasta"
+
+msgid "Convert with and train VITS-based RVC models."
+msgstr ""
+
+msgid "Convert with and train the rectified-flow voice model and its mel vocoder."
+msgstr ""
 
 msgid "Converted speech"
 msgstr "Fala convertida"
@@ -543,6 +664,9 @@ msgstr "Pré-treinado personalizado"
 msgid "Custom Pretrained D"
 msgstr "Pré-treinado D personalizado"
 
+msgid "Custom Pretrained Flow"
+msgstr ""
+
 msgid "Custom Pretrained G"
 msgstr "Pré-treinado G personalizado"
 
@@ -570,6 +694,9 @@ msgstr "Pasta do dataset"
 msgid "Dataset format"
 msgstr "Formato do dataset"
 
+msgid "Decay the learning rate to a tenth by the last epoch. Off keeps the scheduler's own decay."
+msgstr ""
+
 msgid "Denoise the output. Recommended for speech, not for singing."
 msgstr "Remove ruído da saída. Recomendado para fala, não para canto."
 
@@ -593,6 +720,9 @@ msgstr "Discriminador (D)"
 
 msgid "Discriminator pretrained file."
 msgstr "Arquivo pré-treinado do discriminador."
+
+msgid "Don't save"
+msgstr ""
 
 msgid "Download"
 msgstr "Baixar"
@@ -641,6 +771,9 @@ msgstr "Solte um arquivo de áudio aqui ou procure…"
 
 msgid "Duration of the warmup phase"
 msgstr "Duração da fase de warmup"
+
+msgid "EMA"
+msgstr ""
 
 msgid "Edited F0 curve"
 msgstr "Curva de F0 editada"
@@ -702,6 +835,9 @@ msgstr "Época"
 msgid "Epoch {epoch}"
 msgstr "Época {epoch}"
 
+msgid "Epochs trained on the spectral and harmonic losses alone before the discriminator joins, at most a quarter of the run; a run from a pretrained generator skips them. The progress line shows D as off until then. 0 starts the discriminator at once; empty keeps an older recipe's aux_steps."
+msgstr ""
+
 msgid "Error uploading to Google Drive"
 msgstr "Erro ao enviar para o Google Drive"
 
@@ -710,6 +846,9 @@ msgstr "Todos os arquivos de áudio dentro desta pasta são usados."
 
 msgid "Every audio file in the input folder is converted."
 msgstr "Todos os arquivos de áudio da pasta de entrada são convertidos."
+
+msgid "Every later step of the experiment keeps it. 44.1 kHz has a 512-sample hop, the others 10 ms."
+msgstr ""
 
 msgid "Every scalar, preview image and audio sample a training run wrote. Reads the same files TensorBoard would, without starting a server."
 msgstr "Todos os escalares, imagens de preview e amostras de áudio que um treino gravou. Lê os mesmos arquivos que o TensorBoard leria, sem subir um servidor."
@@ -798,6 +937,9 @@ msgstr "Silencia a saída onde a entrada está mais baixa que isto, em dBFS. Sil
 msgid "Fades out the output where the input is quieter than this, in dBFS. Silence has no level for the content encoder, so the model fills it with hiss. -120 turns the gate off."
 msgstr "Silencia a saída onde a entrada está mais baixa que isto, em dBFS. Silêncio não tem nível para o codificador de conteúdo, então o modelo o preenche com chiado. -120 desliga o gate."
 
+msgid "Fades the output out where the input is quieter than this, in dBFS. -120 turns it off."
+msgstr ""
+
 msgid "Faiss index. Picked automatically when there is only one next to the model."
 msgstr "Index Faiss. Escolhido automaticamente quando há apenas um ao lado do modelo."
 
@@ -807,8 +949,14 @@ msgstr "Favorece correspondências que dão continuidade às do frame anterior, 
 msgid "Favours matches that continue the previous frame's, so the retrieval stops jumping between unrelated parts of the dataset. Needs an index built by this fork."
 msgstr "Favorece correspondências que dão continuidade às do frame anterior, de modo que a recuperação pare de pular entre partes não relacionadas do dataset. Requer um index construído por este fork."
 
+msgid "Favours matches that continue the previous frame's. Needs an index built by this fork."
+msgstr ""
+
 msgid "Feature Precision"
 msgstr "Precisão das características"
+
+msgid "Feature cache"
+msgstr ""
 
 msgid "Feature precision"
 msgstr "Precisão das características"
@@ -828,6 +976,12 @@ msgstr "Raio do filtro"
 msgid "Filter…"
 msgstr "Filtrar…"
 
+msgid "Final LR Ratio"
+msgstr ""
+
+msgid "Fine-tune the default pretrained flow for the embedder the experiment was extracted with: pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth in rvc/models/pretraineds/rectified."
+msgstr ""
+
 msgid "Finished."
 msgstr "Concluído."
 
@@ -837,11 +991,47 @@ msgstr "Primeiro modelo"
 msgid "Fit to window"
 msgstr "Ajustar à janela"
 
+msgid "Fix Octave Errors"
+msgstr ""
+
+msgid "Fix octave errors"
+msgstr ""
+
 msgid "Fixed by the audio already extracted."
 msgstr "Fixada pelo áudio já extraído."
 
 msgid "Fixes the octave errors rmvpe.pt makes above ~1040 Hz (flutes, high strings, whistle register) with a second pass on octave-down-resampled audio. Off by default; when disabled RMVPE behaves exactly as before."
 msgstr "Corrige os erros de oitava que o rmvpe.pt comete acima de ~1040 Hz (flautas, cordas agudas, registro de apito) com uma segunda passagem sobre o áudio reamostrado uma oitava abaixo. Desativado por padrão; quando desativado, o RMVPE se comporta exatamente como antes."
+
+msgid "Flow Model"
+msgstr ""
+
+msgid "Flow Start"
+msgstr ""
+
+msgid "Flow model"
+msgstr ""
+
+msgid "Flow start"
+msgstr ""
+
+msgid "Flow time (0 noise, 1 mel) guidance starts at."
+msgstr ""
+
+msgid "Flow time guidance stops at."
+msgstr ""
+
+msgid "Flow time guidance stops at. Stopping early lets stronger guidance through without oversaturating the fine detail."
+msgstr ""
+
+msgid "Flow time sampling starts from, on the aux decoder's mel. 0 uses the model's own."
+msgstr ""
+
+msgid "Flow time sampling starts from, on the aux decoder's mel. Later is steadier and closer to that blurrier mel. 0 or anything before the model's own start uses the model's own."
+msgstr ""
+
+msgid "Flow to fine-tune. Its speakers are replaced by this dataset's."
+msgstr ""
 
 msgid "Fold the chart away and give the width to the steps."
 msgstr "Recolhe o gráfico e cede a largura para as etapas."
@@ -864,14 +1054,23 @@ msgstr "Pasta com o seu áudio de treinamento"
 msgid "Folders"
 msgstr "Pastas"
 
+msgid "Folds pitch that jumps an octave away from its surroundings back into place."
+msgstr ""
+
 msgid "Follow"
 msgstr "Acompanhar"
 
 msgid "Follow ✓"
 msgstr "Acompanhar ✓"
 
+msgid "For Simple cutting."
+msgstr ""
+
 msgid "Formant Quefrency"
 msgstr "Quefrência do formante"
+
+msgid "Formant Shift"
+msgstr ""
 
 msgid "Formant Shifting"
 msgstr "Deslocamento de formantes"
@@ -885,6 +1084,9 @@ msgstr "Quefrência do formante"
 msgid "Formant quefrency. Default: 1.0."
 msgstr "Quefrência do formante. Padrão: 1,0."
 
+msgid "Formant shift"
+msgstr ""
+
 msgid "Formant shifting"
 msgstr "Deslocamento de formantes"
 
@@ -897,6 +1099,9 @@ msgstr "Timbre do formante. Padrão: 1,0."
 msgid "Formants"
 msgstr "Formantes"
 
+msgid "Frames averaged per match."
+msgstr ""
+
 msgid "Frames averaged per match. Fewer keeps the training voice's idiosyncratic articulation; more averages toward its mean voice."
 msgstr "Frames somados por correspondência. Menos preserva a articulação idiossincrática da voz de treinamento; mais aproxima da sua voz média."
 
@@ -905,6 +1110,9 @@ msgstr "Frames somados por correspondência. Menos preserva o que há de idiossi
 
 msgid "Fresh Training"
 msgstr "Treinamento do zero"
+
+msgid "Fresh training"
+msgstr ""
 
 msgid "Fusion"
 msgstr "Fundir"
@@ -920,6 +1128,9 @@ msgstr "IDs de GPU para a extração, separados por '-'."
 
 msgid "GPU IDs for training, separated by '-'."
 msgstr "IDs de GPU para o treinamento, separados por '-'."
+
+msgid "GPU IDs separated by '-', for extraction and training. Batch size is per GPU."
+msgstr ""
 
 msgid "GPU Information"
 msgstr "Informações da GPU"
@@ -963,11 +1174,44 @@ msgstr "Gerador (G)"
 msgid "Generator pretrained file."
 msgstr "Arquivo pré-treinado do gerador."
 
+msgid "Global measures the level over the whole pass, silences included; frame measures it per frame, so it does not depend on how much silence there is."
+msgstr ""
+
+msgid "Global measures the whole pass, silences included; frame measures per frame."
+msgstr ""
+
 msgid "Gradient checkpointing"
 msgstr "Gradient checkpointing"
 
+msgid "Guidance"
+msgstr ""
+
+msgid "Guidance From"
+msgstr ""
+
+msgid "Guidance Rescale"
+msgstr ""
+
+msgid "Guidance Until"
+msgstr ""
+
+msgid "Guidance from"
+msgstr ""
+
+msgid "Guidance rescale"
+msgstr ""
+
+msgid "Guidance until"
+msgstr ""
+
 msgid "Hardware"
 msgstr "Hardware"
+
+msgid "Heun costs two model passes per step and is more accurate per step. Mean takes any number of steps, 1 or 2 being where it pays, and needs a model trained with mean flow."
+msgstr ""
+
+msgid "Heun costs two model passes per step. Mean takes any number of steps, 1 or 2 being where it pays, and needs a model trained with mean flow."
+msgstr ""
 
 msgid "HiFi-GAN pretrained models"
 msgstr "Modelos pré-treinados HiFi-GAN"
@@ -990,11 +1234,26 @@ msgstr "Reserva algumas gravações inteiras fora do treinamento e as avalia ao 
 msgid "Holds whole source recordings out of training and scores them as it goes. Training loss cannot see overtraining. Exports the last good weights."
 msgstr "Reserva gravações inteiras fora do treinamento e as avalia ao longo dele. A perda de treinamento não enxerga o overtraining. Exporta os últimos pesos bons."
 
+msgid "How far the breathiness of the input's voiced frames carries over. 0 holds them at the input's usual, so a breathy note ending is not copied. Consonants are left alone."
+msgstr ""
+
+msgid "How far the breathiness of the input's voiced frames carries over. 0 holds them at the input's usual. Consonants are left alone."
+msgstr ""
+
+msgid "How far the input's tension (pressed or soft phonation, relative to its own usual) carries over. 0 leaves the voice at its own. Only for models trained with the tension input."
+msgstr ""
+
+msgid "How far the input's tension carries over. 0 leaves the voice at its own. Only for models trained with the tension input."
+msgstr ""
+
 msgid "How much of the index to blend in. Higher is closer to the training voice."
 msgstr "Quanto do index misturar. Mais alto fica mais próximo da voz de treinamento."
 
 msgid "How neighbours are ranked. L2 is what upstream RVC builds. Cosine compares direction only, so a quiet and a loud take of the same sound match equally well."
 msgstr "Como os vizinhos são ordenados. L2 é o que o RVC original constrói. O cosseno compara apenas a direção, então uma tomada baixa e uma alta do mesmo som combinam igualmente bem."
+
+msgid "How strongly closer matches outweigh further ones."
+msgstr ""
 
 msgid "How strongly closer matches outweigh further ones. 0 averages them equally."
 msgstr "O quanto as correspondências mais próximas pesam mais que as distantes. 0 faz a média entre todas por igual."
@@ -1005,8 +1264,14 @@ msgstr "O quanto os vizinhos mais próximos pesam mais que os distantes. 0 faz a
 msgid "How the extracted embeddings are stored. These are both the training input and what the retrieval index is built from, and fp16 puts a quantisation floor under every index vector while inference queries with fp32 ones. fp32 doubles the feature cache on disk (a 2 h dataset goes from roughly 550 MB to 1.1 GB); fp16 halves it. Either can be read back without re-extracting."
 msgstr "Como os embeddings extraídos são armazenados. Eles são tanto a entrada do treinamento quanto a base do index de recuperação, e fp16 impõe um piso de quantização a cada vetor do index, enquanto a inferência consulta com vetores fp32. fp32 dobra o cache de características em disco (um dataset de 2 h passa de cerca de 550 MB para 1,1 GB); fp16 o reduz à metade. Ambos podem ser lidos de volta sem extrair novamente."
 
+msgid "How the extracted embeddings are stored. fp16 halves the cache on disk."
+msgstr ""
+
 msgid "If the number is greater than or equal to three, employing median filtering on the collected tone results has the potential to decrease respiration."
 msgstr "Se o número for maior ou igual a três, aplicar filtragem por mediana aos resultados de tom coletados pode reduzir a respiração."
+
+msgid "Ignore this run's checkpoints and start over."
+msgstr ""
 
 msgid "Import preset"
 msgstr "Importar predefinição"
@@ -1043,6 +1308,9 @@ msgstr "Similaridade do index"
 
 msgid "Index file to export."
 msgstr "Arquivo de index a exportar."
+
+msgid "Index influence."
+msgstr ""
 
 msgid "Index influence. Lower values can reduce artifacts."
 msgstr "Influência do index. Valores mais baixos podem reduzir artefatos."
@@ -1119,8 +1387,20 @@ msgstr "Arquivo pré-treinado inválido."
 msgid "Invalid training preset name: {name}"
 msgstr "Nome de predefinição de treinamento inválido: {name}"
 
+msgid "Its data lives in logs/<name>, like an RVC model."
+msgstr ""
+
+msgid "Its speakers are replaced by this dataset's."
+msgstr ""
+
+msgid "Keep Checkpoints"
+msgstr ""
+
 msgid "Keep a backup of the current config"
 msgstr "Manter um backup do config atual"
+
+msgid "Keep checkpoints"
+msgstr ""
 
 msgid "Keep only the latest G/D"
 msgstr "Manter apenas o G/D mais recente"
@@ -1143,11 +1423,23 @@ msgstr "Batches maiores exigem mais VRAM. Reduza o valor se o treinamento ficar 
 msgid "Latest"
 msgstr "Mais recente"
 
+msgid "Latest only"
+msgstr ""
+
+msgid "Learning Rate"
+msgstr ""
+
+msgid "Learning rate"
+msgstr ""
+
 msgid "Length of each KL annealing cycle, in epochs."
 msgstr "Duração de cada ciclo de annealing KL, em epochs."
 
 msgid "Light theme"
 msgstr "Tema claro"
+
+msgid "Limit the output's peaks under -1 dBFS. Off, the whole output is only turned down when it would clip."
+msgstr ""
 
 msgid "Link"
 msgstr "Link"
@@ -1167,11 +1459,32 @@ msgstr "Escala logarítmica. Vale a pena ativar para as perdas: os primeiros 2% 
 msgid "Loudness Normalization"
 msgstr "Normalização de volume"
 
+msgid "Lower it if training runs out of VRAM."
+msgstr ""
+
+msgid "Match Training Level"
+msgstr ""
+
+msgid "Mean flow"
+msgstr ""
+
+msgid "Median over this many 10 ms frames either side of each voiced frame, against pitch jitter. 0 turns it off."
+msgstr ""
+
+msgid "Mel Degradation"
+msgstr ""
+
+msgid "Mel degradation"
+msgstr ""
+
 msgid "Metrics"
 msgstr "Métricas"
 
 msgid "Metrics, previews and audio from a run"
 msgstr "Métricas, previews e áudio de um treino"
+
+msgid "Minimum Loudness"
+msgstr ""
 
 msgid "Mix the converted and input loudness envelopes."
 msgstr "Mistura os envelopes de volume da entrada e da saída convertida."
@@ -1221,6 +1534,9 @@ msgstr "Modelo usado para aprender o embedding do locutor."
 msgid "Model used for speaker features."
 msgstr "Modelo usado para as características do locutor."
 
+msgid "Model used for the content features. Set to the one the flow was trained with when it records it."
+msgstr ""
+
 msgid "Model used to extract speaker-independent content features."
 msgstr "Modelo usado para extrair características de conteúdo independentes do locutor."
 
@@ -1233,6 +1549,12 @@ msgstr "Mover os checkpoints existentes para o lado"
 msgid "Moved {} checkpoint(s) into `{}/`."
 msgstr "{} checkpoint(s) movidos para `{}/`."
 
+msgid "Moves the formants by semitones, apart from the pitch."
+msgstr ""
+
+msgid "Moves the formants by semitones, apart from the pitch. 0 keeps the voice's own."
+msgstr ""
+
 msgid "Must match what you will use at inference time."
 msgstr "Precisa coincidir com o que você vai usar na inferência."
 
@@ -1241,6 +1563,9 @@ msgstr "Amostras mudas"
 
 msgid "Name of the new model."
 msgstr "Nome do novo modelo."
+
+msgid "Name of the new model. Its data lives in logs/<name>, like an RVC model."
+msgstr ""
 
 msgid "Names the run and decides the architecture."
 msgstr "Nomeia a execução e define a arquitetura."
@@ -1266,6 +1591,12 @@ msgstr "Nenhum valor finito e positivo para um eixo logarítmico"
 msgid "No finite values to plot"
 msgstr "Nenhum valor finito para plotar"
 
+msgid "No pretrained flow for {embedder} ({file}) in rvc/models/pretraineds/rectified. Add it, pick a custom pretrain, or turn off Pretrained."
+msgstr ""
+
+msgid "No pretrained flow for {embedder} ({file}) in rvc/models/pretraineds/rectified. Add it, pick your own, or turn off the pretrained start."
+msgstr ""
+
 msgid "No preview image for this epoch."
 msgstr "Sem imagem de preview para esta época."
 
@@ -1281,17 +1612,35 @@ msgstr "Redução de ruído"
 msgid "Noise Reduction Strength"
 msgstr "Intensidade da redução de ruído"
 
+msgid "Noise Temperature"
+msgstr ""
+
 msgid "Noise reduction"
 msgstr "Redução de ruído"
 
 msgid "Noise reduction strength"
 msgstr "Intensidade da redução de ruído"
 
+msgid "Noise temperature"
+msgstr ""
+
+msgid "None"
+msgstr ""
+
 msgid "Normalisation"
 msgstr "Normalização"
 
+msgid "Normalize Loudness"
+msgstr ""
+
 msgid "Nothing in this config names an architecture this build knows -- it predates the current vocoder registry. Rebuild it for the one in \"Vocoder / Architecture\"."
 msgstr "Nada neste config identifica uma arquitetura que esta versão conheça -- ele é anterior ao registro atual de vocoders. Regere-o para o escolhido em \"Vocoder / Arquitetura\"."
+
+msgid "ODE steps from noise to mel. More is slower and usually cleaner."
+msgstr ""
+
+msgid "Of both optimizers, from scratch."
+msgstr ""
 
 msgid "Off means training from scratch, which needs far more data."
 msgstr "Desligado significa treinar do zero, o que exige muito mais dados."
@@ -1305,6 +1654,12 @@ msgstr "Só vale a pena em material de origem realmente ruidoso."
 msgid "Optimisation"
 msgstr "Otimização"
 
+msgid "Optional RVC index over the voice model's training features. A bundle's own index is used when it has one."
+msgstr ""
+
+msgid "Optional checkpoint or export to fine-tune from."
+msgstr ""
+
 msgid "Optional external pitch curve"
 msgstr "Curva de pitch externa opcional"
 
@@ -1316,6 +1671,12 @@ msgstr "Arquivo de index opcional; indisponível para pacotes de modelo."
 
 msgid "Optional output path. Empty uses assets/audios."
 msgstr "Caminho de saída opcional. Vazio usa assets/audios."
+
+msgid "Optional. A vocoder checkpoint or export at the same sample rate to fine-tune from."
+msgstr ""
+
+msgid "Optional. The matching D checkpoint."
+msgstr ""
 
 msgid "Optional: read the text from a file instead"
 msgstr "Opcional: ler o texto de um arquivo"
@@ -1389,11 +1750,23 @@ msgstr "Caminho das saídas de inferência"
 msgid "Path to Model"
 msgstr "Caminho do modelo"
 
+msgid "Peak Limiter"
+msgstr ""
+
+msgid "Peak-normalise the input as the training data was. The model reads loudness as timbre, so a quiet input otherwise sounds darker."
+msgstr ""
+
 msgid "Percent faster or slower than default."
 msgstr "Porcentagem mais rápido ou mais lento que o padrão."
 
 msgid "Performance"
 msgstr "Desempenho"
+
+msgid "Pick a custom pretrained flow, or turn off Custom Pretrained."
+msgstr ""
+
+msgid "Pick a flow model and a vocoder model."
+msgstr ""
 
 msgid "Pick a preset above, or tick metrics below."
 msgstr "Escolha uma predefinição acima ou marque métricas abaixo."
@@ -1401,8 +1774,14 @@ msgstr "Escolha uma predefinição acima ou marque métricas abaixo."
 msgid "Pick a speaker, or turn off 'Index one speaker only'."
 msgstr "Escolha um speaker, ou desmarque 'Indexar apenas um speaker'."
 
+msgid "Pick an audio file to convert."
+msgstr ""
+
 msgid "Pick one close to your target accent; conversion handles timbre."
 msgstr "Escolha uma próxima ao sotaque desejado; a conversão cuida do timbre."
+
+msgid "Pick the flow pretrain yourself."
+msgstr ""
 
 msgid "Pitch"
 msgstr "Pitch"
@@ -1412,6 +1791,9 @@ msgstr "Pitch (semitons)"
 
 msgid "Pitch / f0 estimation algorithm used in extraction."
 msgstr "Algoritmo de estimativa de pitch / f0 usado na extração."
+
+msgid "Pitch Median Filter"
+msgstr ""
 
 msgid "Pitch algorithm"
 msgstr "Algoritmo de pitch"
@@ -1425,6 +1807,9 @@ msgstr "Curvas de pitch e embeddings de conteúdo."
 msgid "Pitch extraction algorithm"
 msgstr "Algoritmo de extração de pitch"
 
+msgid "Pitch median filter"
+msgstr ""
+
 msgid "Pitch shift in semitones. 12 = one octave up."
 msgstr "Deslocamento de pitch em semitons. 12 = uma oitava acima."
 
@@ -1437,11 +1822,11 @@ msgstr "Precisão"
 msgid "Prepare a dataset and train a voice, one step at a time."
 msgstr "Prepare um dataset e treine uma voz, uma etapa por vez."
 
-msgid "Prepare data and train a model"
-msgstr "Preparar dados e treinar um modelo"
-
 msgid "Preprocess Dataset"
 msgstr "Pré-processar dataset"
+
+msgid "Preprocess the dataset of {name} first: the recipe follows its sample rate."
+msgstr ""
 
 msgid "Preprocessing"
 msgstr "Pré-processamento"
@@ -1482,8 +1867,23 @@ msgstr "Predefinições de assets/formant_shift."
 msgid "Pretrained"
 msgstr "Pré-treinado"
 
+msgid "Pretrained Discriminator"
+msgstr ""
+
+msgid "Pretrained Generator"
+msgstr ""
+
+msgid "Pretrained discriminator"
+msgstr ""
+
 msgid "Pretrained file added."
 msgstr "Arquivo pré-treinado adicionado."
+
+msgid "Pretrained flow"
+msgstr ""
+
+msgid "Pretrained generator"
+msgstr ""
 
 msgid "Pretrained model downloaded successfully!"
 msgstr "Modelo pré-treinado baixado com sucesso!"
@@ -1493,6 +1893,9 @@ msgstr "Prévia indisponível ({error})"
 
 msgid "Previews"
 msgstr "Previews"
+
+msgid "Previews and exports use an average of the generator's weights. Off uses them as trained."
+msgstr ""
 
 msgid "Previous"
 msgstr "Anterior"
@@ -1509,6 +1912,18 @@ msgstr "Protege as consoantes surdas. Valores mais altos reduzem a influência d
 msgid "Pth file"
 msgstr "Arquivo .pth"
 
+msgid "Pulls guided output back to the unguided level so strong guidance does not oversaturate."
+msgstr ""
+
+msgid "Pulls guided output back to the unguided level."
+msgstr ""
+
+msgid "Pushes away from a blurred copy of the content for clearer articulation. 0 turns it off."
+msgstr ""
+
+msgid "Pushes away from a blurred copy of the content. 0 turns it off."
+msgstr ""
+
 msgid "RMVPE high-register correction"
 msgstr "Correção de registro agudo do RMVPE"
 
@@ -1520,6 +1935,9 @@ msgstr "Proporção"
 
 msgid "Raw"
 msgstr "Bruto"
+
+msgid "Re-noises the mel back this many step lengths before each step, so the model can correct its own errors. Can bring back texture in the highs; too much adds grain. 0 is the plain ODE; works with either sampler."
+msgstr ""
 
 msgid "Read from the architecture id below."
 msgstr "Deduzido do id de arquitetura abaixo."
@@ -1548,6 +1966,15 @@ msgstr "Pronto"
 msgid "Rebuild config"
 msgstr "Regerar config"
 
+msgid "Rectified flow"
+msgstr ""
+
+msgid "Rectified-flow export, or a model bundle (.srvc) holding one."
+msgstr ""
+
+msgid "Rectified-flow model, or a model bundle holding one: content, pitch and speaker to mel."
+msgstr ""
+
 msgid "Reduce VRAM use at the cost of speed."
 msgstr "Reduz o uso de VRAM em troca de velocidade."
 
@@ -1569,6 +1996,12 @@ msgstr "Remover"
 msgid "Remove DC offset and low-frequency noise."
 msgstr "Remove o offset DC e o ruído de baixa frequência."
 
+msgid "Renders the audio previews and is paired with the exported model. Empty uses the default in rvc/models/vocoders, else the newest, among those that render the experiment's mel."
+msgstr ""
+
+msgid "Renders the previews and is paired with the exports. Empty uses the default one, else the newest, among those that render the experiment's mel."
+msgstr ""
+
 msgid "Replace the preset \"{name}\"?"
 msgstr "Substituir a predefinição \"{name}\"?"
 
@@ -1578,8 +2011,20 @@ msgstr "Reamostrador"
 msgid "Resampling & Loading Handler"
 msgstr "Tratamento de reamostragem e carregamento"
 
+msgid "Rescale Over"
+msgstr ""
+
+msgid "Rescale over"
+msgstr ""
+
 msgid "Rescan"
 msgstr "Reescanear"
+
+msgid "Reset to defaults"
+msgstr ""
+
+msgid "Reset to defaults to switch the experiment to {architecture}."
+msgstr ""
 
 msgid "Restart ShiroRVC"
 msgstr "Reiniciar o ShiroRVC"
@@ -1599,8 +2044,17 @@ msgstr "Reiniciando o backend."
 msgid "Restarts the run instead of resuming it."
 msgstr "Reinicia a execução em vez de retomá-la."
 
+msgid "Restore Input Level"
+msgstr ""
+
+msgid "Reuse a name to continue a run."
+msgstr ""
+
 msgid "Rewrite an extracted experiment's `config.json` for a different vocoder, without re-running preprocessing or feature extraction. The new config is the shipped one for that vocoder at this experiment's sample rate, so anything hand-tuned in the old file is replaced rather than merged."
 msgstr "Reescreve o `config.json` de um experimento já extraído para outro vocoder, sem refazer o preprocessamento nem a extração de features. O novo config é o que acompanha aquele vocoder na taxa de amostragem deste experimento, então qualquer ajuste manual do arquivo antigo é substituído, não mesclado."
+
+msgid "Robustness"
+msgstr ""
 
 msgid "Run"
 msgstr "Treino"
@@ -1629,8 +2083,17 @@ msgstr "Taxa de amostragem"
 msgid "Sample {index}"
 msgstr "Amostra {index}"
 
+msgid "Sampler"
+msgstr ""
+
+msgid "Sampling"
+msgstr ""
+
 msgid "Sampling Rate"
 msgstr "Taxa de amostragem"
+
+msgid "Save"
+msgstr ""
 
 msgid "Save Only Latest G/D"
 msgstr "Salvar apenas o G/D mais recente"
@@ -1677,6 +2140,9 @@ msgstr "Salvo ao lado dele como config.json.<arquitetura antiga>.bak."
 msgid "Saved settings, shared with the web interface. Picking one applies it; the model, index and file paths are not part of a preset."
 msgstr "Configurações salvas, compartilhadas com a interface web. Escolher uma a aplica; o modelo, o índice e os caminhos de arquivo não fazem parte de uma predefinição."
 
+msgid "Saved the vocoder settings of {name}."
+msgstr ""
+
 msgid "Saved to {path}"
 msgstr "Salvo em {path}"
 
@@ -1688,6 +2154,12 @@ msgstr "Salvar…"
 
 msgid "Saving frequency"
 msgstr "Frequência de salvamento"
+
+msgid "Scale of the starting noise. 1 is what the model was trained on."
+msgstr ""
+
+msgid "Scale of the starting noise. Lower is steadier and less hissy but can sound flatter; 1 is what the model was trained on."
+msgstr ""
 
 msgid "Schedule"
 msgstr "Cronograma"
@@ -1703,6 +2175,12 @@ msgstr "Buscar métricas…"
 
 msgid "Second model"
 msgstr "Segundo modelo"
+
+msgid "Seconds of audio the content encoder sees either side of each 30 s pass. Raise it if the joins between passes are audible."
+msgstr ""
+
+msgid "Seconds the content encoder sees either side of each 30 s pass."
+msgstr ""
 
 msgid "Seed"
 msgstr "Seed"
@@ -1758,6 +2236,9 @@ msgstr "Selecione o ID de locutor a usar na conversão."
 msgid "Select two voice models, set your desired blend percentage, and blend them into an entirely new voice."
 msgstr "Selecione dois modelos de voz, defina a porcentagem de mistura desejada e combine-os em uma voz inteiramente nova."
 
+msgid "Separate several with '-', e.g. 0-1. Batch size is per GPU."
+msgstr ""
+
 msgid "Set `vocoder_architecture` to `{}` in model_info.json."
 msgstr "`vocoder_architecture` definido como `{}` no model_info.json."
 
@@ -1773,14 +2254,23 @@ msgstr "Defina o nível de limpeza desejado para o áudio; quanto mais você aum
 msgid "Set the pitch of the audio, the higher the value, the higher the pitch."
 msgstr "Defina o pitch do áudio; quanto maior o valor, mais agudo o pitch."
 
+msgid "Set when the dataset is preprocessed; every later step of the experiment keeps it. 44.1 kHz has a 512-sample hop, the others 10 ms, the content's own frame rate."
+msgstr ""
+
 msgid "Settings"
 msgstr "Configurações"
+
+msgid "Settings the experiment's vocoder trains by. They are read when training starts; the other settings are in the experiment's rectified_vocoder_chouwagan.json and are kept as they are. The recipe follows the sample rate the dataset was preprocessed at, so preprocess first."
+msgstr ""
 
 msgid "Sharpness"
 msgstr "Nitidez"
 
 msgid "Shields consonants and breaths from index artefacts."
 msgstr "Protege consoantes e respirações dos artefatos do index."
+
+msgid "Shields voiceless consonants from the index."
+msgstr ""
 
 msgid "Shift formants independently of pitch. For cross-gender conversion."
 msgstr "Desloca os formantes independentemente do pitch. Para conversão entre gêneros."
@@ -1805,6 +2295,9 @@ msgstr "Gate de silêncio"
 
 msgid "Silent ( 'mute' ) files for training."
 msgstr "Arquivos silenciosos ( 'mute' ) para o treinamento."
+
+msgid "Silent examples so the model can reproduce silence."
+msgstr ""
 
 msgid "Silent references that teach the model to stay quiet."
 msgstr "Referências silenciosas que ensinam o modelo a ficar em silêncio."
@@ -1851,14 +2344,23 @@ msgstr "Algo deu errado"
 msgid "Source"
 msgstr "Origem"
 
+msgid "Spacing of the steps. Sway puts more of them early, where the mel's structure is decided; logit-normal puts more of them mid-way."
+msgstr ""
+
 msgid "Speaker"
 msgstr "Locutor"
+
+msgid "Speaker Guidance"
+msgstr ""
 
 msgid "Speaker ID"
 msgstr "ID do locutor"
 
 msgid "Speaker ID for multi-speaker models."
 msgstr "ID do locutor para modelos multi-locutor."
+
+msgid "Speaker guidance"
+msgstr ""
 
 msgid "Speaker id inside a multi-speaker model."
 msgstr "ID do locutor dentro de um modelo multi-locutor."
@@ -1879,6 +2381,9 @@ msgstr ""
 "Informe uma seed para a inferência ou deixe em '0' para saídas aleatórias. ( Comportamento clássico do RVC. ) \n"
 " **Não deixe este campo vazio.**"
 
+msgid "Spectral-only Epochs"
+msgstr ""
+
 msgid "Spectrum and level report for one file."
 msgstr "Relatório de espectro e nível de um arquivo."
 
@@ -1894,11 +2399,17 @@ msgstr "Dividir áudios longos"
 msgid "Split the audio into chunks for inference to obtain better results in some cases."
 msgstr "Divide o áudio em blocos para a inferência, o que em alguns casos gera resultados melhores."
 
+msgid "Split the input at silences."
+msgstr ""
+
 msgid "Standard cleanup pass on each slice."
 msgstr "Passagem de limpeza padrão em cada trecho."
 
 msgid "Start Training"
 msgstr "Iniciar treinamento"
+
+msgid "Start from a pretrained flow"
+msgstr ""
 
 msgid "Start from a pretrained model"
 msgstr "Partir de um modelo pré-treinado"
@@ -1920,6 +2431,15 @@ msgstr "Iniciando o treinador… (carregando modelos e dataset)"
 
 msgid "Status messages and final file path will be displayed here."
 msgstr "As mensagens de status e o caminho final do arquivo aparecem aqui."
+
+msgid "Step Schedule"
+msgstr ""
+
+msgid "Step schedule"
+msgstr ""
+
+msgid "Steps"
+msgstr ""
 
 msgid "Stop"
 msgstr "Parar"
@@ -1959,6 +2479,9 @@ msgstr "Intensidade da limpeza"
 
 msgid "Sub-model inside the model bundle."
 msgstr "Submodelo dentro do pacote de modelo."
+
+msgid "Sway puts more steps early; logit-normal puts more mid-way."
+msgstr ""
 
 msgid "Synthesis voice"
 msgstr "Voz de síntese"
@@ -2002,6 +2525,9 @@ msgstr "Taxa de amostragem alvo. Faça-a coincidir com o dataset quando possíve
 msgid "Target voice"
 msgstr "Voz de destino"
 
+msgid "Tension"
+msgstr ""
+
 msgid "Text"
 msgstr "Texto"
 
@@ -2041,6 +2567,9 @@ msgstr "A pasta do dataset não existe."
 msgid "The dataset, filelist and extracted features are untouched: none of them depend on the vocoder."
 msgstr "O dataset, a filelist e as features extraídas ficam intactos: nenhum deles depende do vocoder."
 
+msgid "The default pretrain for the embedder the experiment was extracted with (pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth). Off trains from scratch."
+msgstr ""
+
 msgid "The directory where the final .pth file will be saved."
 msgstr "O diretório onde o arquivo .pth final será salvo."
 
@@ -2055,6 +2584,15 @@ msgstr "O arquivo que você soltou não é um arquivo de modelo válido. Tente n
 
 msgid "The final result."
 msgstr "O resultado final."
+
+msgid "The first steps take longer while the graph is built. Needs CUDA and Triton."
+msgstr ""
+
+msgid "The flow model and the vocoder that renders its mel."
+msgstr ""
+
+msgid "The flow to use inside the bundle."
+msgstr ""
 
 msgid "The input file does not exist."
 msgstr "O arquivo de entrada não existe."
@@ -2089,6 +2627,21 @@ msgstr "O gráfico aparece aqui."
 msgid "The pre-overtrain model is exported either way; this only ends the run."
 msgstr "O modelo anterior ao overtraining é exportado de qualquer forma; isto só encerra a execução."
 
+msgid "The quietest the output is brought to, in LUFS."
+msgstr ""
+
+msgid "The rectified flow: content, pitch, loudness and speaker to a mel."
+msgstr ""
+
+msgid "The rectified-flow voice model: content, pitch, loudness and speaker to a mel spectrogram."
+msgstr ""
+
+msgid "The same retrieval index as RVC, built from this experiment's content features. An index built in the RVC Training tab for the same experiment works as is."
+msgstr ""
+
+msgid "The same retrieval index as RVC; one built in the Training page for this experiment works as is."
+msgstr ""
+
 msgid "The selected vocoder requires F0 guidance."
 msgstr "O vocoder selecionado exige guia de F0."
 
@@ -2110,8 +2663,8 @@ msgstr "Ainda não há arquivo convertido para salvar."
 msgid "This GPU has no FP16 tensor cores: autocast still halves activation memory, but it may not make the steps any faster."
 msgstr "Esta GPU não tem tensor cores para FP16: o autocast ainda reduz pela metade a memória das ativações, mas pode não deixar os passos mais rápidos."
 
-msgid "This GPU has no native BF16 support, so it would be emulated and slow."
-msgstr "Esta GPU não tem suporte nativo a BF16, então ele seria emulado e ficaria lento."
+msgid "This machine does not support it natively, so runs fall back to {p}."
+msgstr ""
 
 msgid "This run has not written any scalar events yet."
 msgstr "Esta execução ainda não gravou nenhum evento escalar."
@@ -2146,6 +2699,9 @@ msgstr "Treinamento"
 msgid "Training Presets"
 msgstr "Predefinições de treinamento"
 
+msgid "Training checkpoints hold the optimizer, so a stopped run resumes from them; the flow's are close to 1 GB each. Without them only the exports are saved, and a stopped run starts over. Exported models are always kept."
+msgstr ""
+
 msgid "Training finished."
 msgstr "Treinamento concluído."
 
@@ -2158,11 +2714,23 @@ msgstr "O treinamento está em andamento; o novo idioma será aplicado na próxi
 msgid "Training precision"
 msgstr "Precisão do treino"
 
+msgid "Training precision of both models."
+msgstr ""
+
 msgid "Training status."
 msgstr "Status do treinamento."
 
 msgid "Training…"
 msgstr "Treinando…"
+
+msgid "Trains on mels slightly blurred, duller in the highs and noisy, like a flow model's, with the real audio as target. 0 is off; 0.5 is a moderate start."
+msgstr ""
+
+msgid "Trains the mel vocoder (ChouwaGAN or SiFi-GAN, set in the Config tab) on a large multi-speaker dataset, at the experiment's sample rate. Not needed to fine-tune a voice: the vocoder has no speaker input, so one vocoder renders every voice model at that rate. Its settings are in the Config tab."
+msgstr ""
+
+msgid "Trains the vocoder on mels that are slightly blurred, duller in the highs and noisy, like the ones a flow model generates, while the target stays the real audio. Makes it more forgiving of generated mels. 0 is off; 0.5 is a moderate start. Half of each batch always stays clean."
+msgstr ""
 
 msgid "Trim and de-click"
 msgstr "Aparar e remover cliques"
@@ -2173,11 +2741,17 @@ msgstr "Digite uma frase ou carregue um arquivo .txt para ler."
 msgid "Unload Voice"
 msgstr "Descarregar voz"
 
+msgid "Unload the models"
+msgstr ""
+
 msgid "Unload the voice model"
 msgstr "Descarrega o modelo de voz"
 
 msgid "Unload this audio."
 msgstr "Descarrega este áudio."
+
+msgid "Unloading models…"
+msgstr ""
 
 msgid "Upload"
 msgstr "Enviar"
@@ -2215,8 +2789,14 @@ msgstr "Usa warmup linear da taxa de aprendizado."
 msgid "Use my own pretrained files"
 msgstr "Usar os meus próprios arquivos pré-treinados"
 
+msgid "Use my own pretrained flow"
+msgstr ""
+
 msgid "Use pretrained weights for fine-tuning."
 msgstr "Usa pesos pré-treinados para fazer fine-tuning."
+
+msgid "Used by pre_loudness only."
+msgstr ""
 
 msgid "Used by the loudness and RMS modes; ignored by the peak ones."
 msgstr "Usado pelos modos de loudness e RMS; ignorado pelos de pico."
@@ -2238,6 +2818,15 @@ msgstr "Vocoder"
 
 msgid "Vocoder / Architecture"
 msgstr "Vocoder / Arquitetura"
+
+msgid "Vocoder Model"
+msgstr ""
+
+msgid "Vocoder Pretrain"
+msgstr ""
+
+msgid "Vocoder model"
+msgstr ""
 
 msgid "Voice"
 msgstr "Voz"
@@ -2308,8 +2897,11 @@ msgstr "Fundo da janela: acrylic (desfoca o que está atrás da janela)."
 msgid "Window backdrop: mica (tints with the wallpaper; subtle by design)."
 msgstr "Fundo da janela: mica (tinge com o papel de parede; sutil de propósito)."
 
-msgid "Writes each model back out as <name>/<name>.pth and .index, the layout Applio pairs by name."
-msgstr "Grava cada modelo de volta como <nome>/<nome>.pth e .index, o formato que o Applio pareia pelo nome."
+msgid "Write the features and the augmented copies to disk once and train from them, in batches of whole clips. Off augments as it goes, in fixed segments, and writes nothing."
+msgstr ""
+
+msgid "Writes each RVC model back out as <name>/<name>.pth and .index, the layout Applio pairs by name, and each rectified flow as flow/<name>.pth."
+msgstr ""
 
 msgid "Written to logs/ under this name."
 msgstr "Gravado em logs/ com este nome."
@@ -2353,6 +2945,9 @@ msgstr "contentvec, RMVPE, FCPE."
 msgid "ffmpeg and ffprobe"
 msgstr "ffmpeg e ffprobe"
 
+msgid "fp16 halves the cache on disk."
+msgstr ""
+
 msgid "fp32 doubles the feature cache on disk but keeps the retrieval index free of a quantisation floor; fp16 halves it. Either is readable without re-extracting."
 msgstr "fp32 dobra o cache de características em disco, mas mantém o index de recuperação livre de um piso de quantização; fp16 o reduz à metade. Ambos podem ser lidos sem extrair novamente."
 
@@ -2361,6 +2956,12 @@ msgstr "https://…"
 
 msgid "l2 is what upstream RVC builds. Cosine compares direction only, so a quiet and a loud take of the same sound match equally."
 msgstr "l2 é o que o RVC original constrói. O cosseno compara apenas a direção, então uma tomada baixa e uma alta do mesmo som combinam igualmente."
+
+msgid "l2 is what upstream RVC builds; cosine compares direction only."
+msgstr ""
+
+msgid "learning rate, compilation, mean flow, checkpoints"
+msgstr ""
 
 msgid "max-autotune spends longer compiling for a faster steady state."
 msgstr "max-autotune passa mais tempo compilando para chegar a um regime estável mais rápido."
@@ -2377,6 +2978,9 @@ msgstr "desligado"
 msgid "output format, post-processing, formants, seed"
 msgstr "formato de saída, pós-processamento, formantes, seed"
 
+msgid "pitch, sampling, guidance, index, output"
+msgstr ""
+
 msgid "rmvpe is the recommended default."
 msgstr "rmvpe é o padrão recomendado."
 
@@ -2388,6 +2992,12 @@ msgstr "step {step}"
 
 msgid "threads, mute samples, precision, cleanup"
 msgstr "threads, amostras mudas, precisão, limpeza"
+
+msgid "torch.compile the backbone"
+msgstr ""
+
+msgid "torch.compile the flow backbone for faster training. The first steps take longer while the graph is built. Needs CUDA and Triton."
+msgstr ""
 
 msgid "torch.compile the vocoder"
 msgstr "compilar o vocoder com torch.compile"
@@ -2451,6 +3061,9 @@ msgstr "{name} não esta disponível em {rate}."
 
 msgid "{name} saved in {folder}"
 msgstr "{name} salvo em {folder}"
+
+msgid "{name} was extracted without an embedder, for the vocoder alone. Extract it again with contentvec or spin_v2 to train a flow."
+msgstr ""
 
 msgid "{tags} metrics · {points} points"
 msgstr "{tags} métricas · {points} pontos"

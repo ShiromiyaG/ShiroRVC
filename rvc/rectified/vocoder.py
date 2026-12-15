@@ -1,4 +1,4 @@
-"""The rectified pipeline's vocoder, ChouwaGAN, SiFi-GAN, Wavehax or Nagi: its recipe, shipped
+"""The rectified pipeline's vocoder, ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2: its recipe, shipped
 per architecture and sample rate in ``rvc/configs/rectified/<architecture>``
 and copied into each experiment on first use (ChouwaGAN's unless the
 experiment is reset to another), and the loader of its exports, which also
@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from rvc.lib.paths import LOGS_DIR, ROOT
-from rvc.rectified import nagi, openvpi, sifigan, wavehax
+from rvc.rectified import nagi, nagi2, openvpi, sifigan, wavehax
 from rvc.rectified.chouwagan import ARCHITECTURE, SOURCE_F0_FLOOR, ChouwaGAN, known_contrast
 from rvc.rectified.common import load_run_config
 from rvc.rectified.mel import denormalize_mel
@@ -22,7 +22,8 @@ from rvc.rectified.mel import denormalize_mel
 MEL_KEYS = ("sample_rate", "hop_length", "n_fft", "win_length", "n_mels", "mel_fmin", "mel_fmax")
 #: The generator of each ``architecture`` a recipe or an export names.
 GENERATORS = {ARCHITECTURE: ChouwaGAN, sifigan.ARCHITECTURE: sifigan.SiFiGAN, wavehax.ARCHITECTURE: wavehax.Wavehax,
-              nagi.ARCHITECTURE: nagi.Nagi}
+              nagi.ARCHITECTURE: nagi.Nagi,
+              nagi2.ARCHITECTURE: nagi2.Nagi2}
 #: Exports rendered but not trained here, OpenVPI's NSF-HiFiGANs, by ``architecture``.
 INFERENCE_ONLY = {openvpi.ARCHITECTURE: openvpi.NSFHiFiGAN, openvpi.LEGACY_ARCHITECTURE: openvpi.NSFHiFiGAN}
 #: Every ``architecture`` an export may name.
@@ -51,7 +52,8 @@ def recipe_architecture(settings: dict) -> str:
 
 
 def generator_architecture(generator: nn.Module) -> str:
-    return next(name for name, cls in GENERATORS.items() if isinstance(generator, cls))
+    # The exact class: Nagi 2 is also a Nagi.
+    return next(name for name, cls in GENERATORS.items() if type(generator) is cls)
 
 
 def experiment_architecture(model_name: str) -> str:
@@ -176,7 +178,7 @@ class FlowFeatures(nn.Module):
     With ``diffuse``, the output goes through a ``Diffuser``, unless the
     vocoder already scatters its harmonics' phases (``source_phase_hz``) or
     learns them (``post_filter``, the Wavehax ``synthesis``, ``allpass``,
-    SiFi-GAN, Wavehax, Nagi)."""
+    SiFi-GAN, Wavehax, Nagi, Nagi 2)."""
 
     def __init__(self, vocoder: nn.Module, data: dict, diffuse: bool = True):
         super().__init__()

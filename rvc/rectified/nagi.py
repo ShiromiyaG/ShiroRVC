@@ -69,6 +69,39 @@ UNVOICED_DROP = 6.0
 #: Seconds of the window the lock reads the fundamental over: its first null
 #: is at 50 Hz, under any f0, so neither DC nor the second harmonic leaks in.
 LOCK_SECONDS = 0.04
+#: Outside training, the crossfade's blocks whose filters are designed and
+#: applied at once, and the samples of pulse made at once: a render's memory
+#: then no longer grows with its length but for the sources and the output.
+#: The same result, block by block.
+DSP_BLOCKS = 1024
+PULSE_CHUNK = 1 << 16
+
+
+def drift_phases(knots, samples, start, stop):
+    """``knots`` [B, C, K] linearly interpolated over ``samples`` samples, as
+    ``F.interpolate(..., align_corners=True)``, at samples ``start:stop``."""
+    position = torch.arange(start, stop, device=knots.device, dtype=torch.float64)
+    position = position * (knots.shape[-1] - 1) / max(samples - 1, 1)
+    left = position.floor().long().clamp(max=knots.shape[-1] - 2)
+    weight = (position - left).float()
+    return knots[..., left] * (1 - weight) + knots[..., left + 1] * weight
+
+
+def chunked_pulse(turns, f0, phases, start, taper, samples, base=None, knots=None, drift=0.0):
+    """``class_pulse`` over ``PULSE_CHUNK`` samples at a time, [B, T]; it is
+    sample by sample, so the same. On CUDA with Triton, ``nagi_triton.pulse``. ``phases`` [classes], plus ``drift`` times
+    ``knots`` [B, classes, K] interpolated over the ``samples`` when given."""
+    if nagi_triton is not None and turns.is_cuda:
+        # One kernel, the drift inside it: no [B, classes, T] tensor at all.
+        return nagi_triton.pulse(turns, f0, phases, start, taper, knots, drift)
+    parts = []
+    for begin in range(0, turns.shape[-1], PULSE_CHUNK):
+        end = min(turns.shape[-1], begin + PULSE_CHUNK)
+        chunk = phases
+        if knots is not None:
+            chunk = phases.view(1, -1, 1) + drift * drift_phases(knots, samples, begin, end)
+        parts.append(class_pulse(turns[:, begin:end], f0[:, begin:end], chunk, start, taper))
+    return torch.cat(parts, dim=-1)
 
 
 def locked_turns(turns, audio, sample_rate):
@@ -324,16 +357,9 @@ class Nagi(nn.Module):
             turns, self.lock_level = locked_turns(turns, target, self.sample_rate)
             self.lock_turns = turns
         start = self.pulse_top - self.taper_hz
-        scatter = self.scatter_phases
-        if self.scatter_drift > 0:
-            # Held, the scattered phases are one frozen pattern; the voice's wander up there.
-            knots = math.ceil(samples * SCATTER_DRIFT_HZ / self.sample_rate) + 2
-            drift = torch.randn(f0.shape[0], len(scatter), knots, device=f0.device)
-            drift = F.interpolate(drift, size=samples, mode="linear", align_corners=True)
-            scatter = scatter.view(1, -1, 1) + self.scatter_drift * drift
         pulses = torch.stack((
-            class_pulse(turns, f0, self.aligned_phases, start, self.taper_hz),
-            class_pulse(turns, f0, scatter, start, self.taper_hz),
+            chunked_pulse(turns, f0, self.aligned_phases, start, self.taper_hz, samples),
+            self._scattered(turns, f0, start, samples),
         ), dim=1)
         white = torch.randn_like(f0)
         noises = [white]
@@ -341,6 +367,16 @@ class Nagi(nn.Module):
             theta = (2 * math.pi * torch.remainder(harmonic * turns, 1.0)).float()
             noises += [white * torch.cos(theta), white * torch.sin(theta)]
         return pulses, torch.stack(noises, dim=1)
+
+    def _scattered(self, turns, f0, start, samples):
+        """The scattered pulse [B, T]: held, its phases are one frozen
+        pattern; they drift as the voice's wander up there."""
+        knots = None
+        if self.scatter_drift > 0:
+            count = math.ceil(samples * SCATTER_DRIFT_HZ / self.sample_rate) + 2
+            knots = torch.randn(f0.shape[0], len(self.scatter_phases), count, device=f0.device)
+        return chunked_pulse(turns, f0, self.scatter_phases, start, self.taper_hz, samples, knots=knots,
+                             drift=self.scatter_drift)
 
     def _analysis(self, audio):
         """``audio`` [B, T] on the free branch's atoms at every control step,
@@ -442,10 +478,28 @@ class Nagi(nn.Module):
         centred on sample ``(l - 1) * hop``, summed over C -> [B, L, window].
         On CUDA with Triton it runs as ``nagi_triton``'s block FIR, which
         computes the same."""
-        batch, blocks, channels, taps = kernels.shape
+        return self._filtered(sources, lambda begin, end: kernels[:, begin:end], kernels.shape[1],
+                              kernels.shape[-1], pre, hop)
+
+    def _filtered(self, sources, design, blocks, taps, pre, hop):
+        """``_filter`` with the kernels of blocks ``begin:end`` given by
+        ``design(begin, end)``: outside training, ``DSP_BLOCKS`` at a time."""
         window = OVERLAP * hop
         reach = (OVERLAP // 2 + 1) * hop
         padded = F.pad(sources, (reach + taps - pre - 1, reach + pre))
+        if torch.is_grad_enabled() or blocks <= DSP_BLOCKS:
+            return self._filter_padded(padded, design(0, blocks), hop, window)
+        parts = []
+        for begin in range(0, blocks, DSP_BLOCKS):
+            end = min(blocks, begin + DSP_BLOCKS)
+            # Block l reads the padded sources from sample l * hop on.
+            segment = padded[..., begin * hop:(end - 1) * hop + window + taps - 1]
+            parts.append(self._filter_padded(segment, design(begin, end), hop, window))
+        return torch.cat(parts, dim=1)
+
+    @staticmethod
+    def _filter_padded(padded, kernels, hop, window):
+        batch, blocks, channels, taps = kernels.shape
         if nagi_triton is not None and padded.is_cuda:
             return nagi_triton.BlockFIR.apply(padded, kernels, hop, window)
         segments = padded.unfold(-1, window + taps - 1, hop).transpose(1, 2)
@@ -510,7 +564,7 @@ class Nagi(nn.Module):
             ).clamp(*LOG_GAIN_RANGE)
             # The crossfade's blocks: one step past each end.
             blocks = slice(margin - 1, steps - margin + 1)
-            pulse_kernels = self._pulse_kernels(log_pulse[..., blocks], scatter[..., blocks], turn[..., blocks])
+            log_pulse, scatter, turn = log_pulse[..., blocks], scatter[..., blocks], turn[..., blocks]
             ratio, noise_hop = self.noise_ratio, self.noise_hop
             noise_level = self._to_steps(frames[:, self.bands:self.bands + self.noise_bands], steps * ratio,
                                          hop=noise_hop)
@@ -519,14 +573,15 @@ class Nagi(nn.Module):
                 mel.shape[0], 2 * self.noise_harmonics, self.noise_bands, steps * ratio
             )
             noise_blocks = slice(margin * ratio - 1, margin * ratio + samples // noise_hop + 2)
-            noise_kernels = self._noise_kernels(log_noise[..., noise_blocks], modulation[..., noise_blocks])
-            harmonic = self._overlap_add(
-                self._filter(pulses, pulse_kernels, self.pulse_pre, hop), self.window, hop, samples
-            )
-            audio = harmonic + self._overlap_add(
-                self._filter(noises, noise_kernels, self.noise_taps // 2, noise_hop),
-                self.noise_window, noise_hop, samples,
-            )
+            log_noise, modulation = log_noise[..., noise_blocks], modulation[..., noise_blocks]
+            harmonic = self._overlap_add(self._filtered(
+                pulses, lambda a, b: self._pulse_kernels(log_pulse[..., a:b], scatter[..., a:b], turn[..., a:b]),
+                log_pulse.shape[-1], self.pulse_taps, self.pulse_pre, hop,
+            ), self.window, hop, samples)
+            audio = harmonic + self._overlap_add(self._filtered(
+                noises, lambda a, b: self._noise_kernels(log_noise[..., a:b], modulation[..., a:b]),
+                log_noise.shape[-1], self.noise_taps, self.noise_taps // 2, noise_hop,
+            ), self.noise_window, noise_hop, samples)
         if self.free_head is not None:
             with torch.no_grad(), torch.autocast(device, enabled=False):
                 log_bound = shortcut[:, self.bands + self.noise_bands:-1] + self.free_log_bound
