@@ -1,4 +1,4 @@
-"""The rectified pipeline's vocoder, ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2: its recipe, shipped
+"""The rectified pipeline's vocoder, ChouwaGAN, SiFi-GAN, Wavehax, Nagi, Nagi 2, Nagi-STFT, Nagi-STFT-VAE or Nagi-RF: its recipe, shipped
 per architecture and sample rate in ``rvc/configs/rectified/<architecture>``
 and copied into each experiment on first use (ChouwaGAN's unless the
 experiment is reset to another), and the loader of its exports, which also
@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from rvc.lib.paths import LOGS_DIR, ROOT
-from rvc.rectified import nagi, nagi2, openvpi, sifigan, wavehax
+from rvc.rectified import nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_vae, openvpi, sifigan, wavehax
 from rvc.rectified.chouwagan import ARCHITECTURE, SOURCE_F0_FLOOR, ChouwaGAN, known_contrast
 from rvc.rectified.common import load_run_config
 from rvc.rectified.mel import denormalize_mel
@@ -23,7 +23,10 @@ MEL_KEYS = ("sample_rate", "hop_length", "n_fft", "win_length", "n_mels", "mel_f
 #: The generator of each ``architecture`` a recipe or an export names.
 GENERATORS = {ARCHITECTURE: ChouwaGAN, sifigan.ARCHITECTURE: sifigan.SiFiGAN, wavehax.ARCHITECTURE: wavehax.Wavehax,
               nagi.ARCHITECTURE: nagi.Nagi,
-              nagi2.ARCHITECTURE: nagi2.Nagi2}
+              nagi2.ARCHITECTURE: nagi2.Nagi2,
+              nagi_stft.ARCHITECTURE: nagi_stft.NagiSTFT,
+              nagi_stft_vae.ARCHITECTURE: nagi_stft_vae.NagiSTFTVAE,
+              nagi_rf.ARCHITECTURE: nagi_rf.NagiRF}
 #: Exports rendered but not trained here, OpenVPI's NSF-HiFiGANs, by ``architecture``.
 INFERENCE_ONLY = {openvpi.ARCHITECTURE: openvpi.NSFHiFiGAN, openvpi.LEGACY_ARCHITECTURE: openvpi.NSFHiFiGAN}
 #: Every ``architecture`` an export may name.
@@ -178,9 +181,9 @@ class FlowFeatures(nn.Module):
     With ``diffuse``, the output goes through a ``Diffuser``, unless the
     vocoder already scatters its harmonics' phases (``source_phase_hz``) or
     learns them (``post_filter``, the Wavehax ``synthesis``, ``allpass``,
-    SiFi-GAN, Wavehax, Nagi, Nagi 2)."""
+    SiFi-GAN, Wavehax, Nagi, Nagi 2, Nagi-STFT, Nagi-RF)."""
 
-    def __init__(self, vocoder: nn.Module, data: dict, diffuse: bool = True):
+    def __init__(self, vocoder: nn.Module, data: dict, diffuse: bool = True, vocoder_data: dict | None = None):
         super().__init__()
         self.vocoder = vocoder
         self.diffuser = None
@@ -194,8 +197,16 @@ class FlowFeatures(nn.Module):
         self.n_mels = int(data["n_mels"])
         self.mel_mean = float(data["mel_mean"])
         self.mel_std = float(data["mel_std"])
+        source = vocoder_data or data
+        self.vocoder_mel_mean = float(source["mel_mean"])
+        self.vocoder_mel_std = float(source["mel_std"])
         contrast = getattr(vocoder, "contrast", None)
         self.contrast_bands = contrast.bands if contrast is not None else 0
+
+    def _adapt_mel(self, mel: torch.Tensor) -> torch.Tensor:
+        if self.mel_mean == self.vocoder_mel_mean and self.mel_std == self.vocoder_mel_std:
+            return mel
+        return (mel * self.mel_std + self.mel_mean - self.vocoder_mel_mean) / self.vocoder_mel_std
 
     def forward(self, mel, f0):
         audio = self._render(mel, f0)
@@ -203,12 +214,29 @@ class FlowFeatures(nn.Module):
 
     def _render(self, mel, f0):
         if mel.shape[1] == self.n_mels:
-            return self.vocoder(mel, f0)
+            return self.vocoder(self._adapt_mel(mel), f0)
         mel, contrast = mel[:, :self.n_mels], mel[:, self.n_mels:]
+        mel = self._adapt_mel(mel)
         if contrast.shape[1] != self.contrast_bands:
             return self.vocoder(mel, f0)
         # The contrast rows went through the mel's normalisation with the rest.
         return self.vocoder(mel, f0, known_contrast(contrast * self.mel_std + self.mel_mean))
+
+
+class LatentVocoder(nn.Module):
+    """A ``NagiSTFTVAE`` wrapped for latent-flow encoding and decoding."""
+
+    def __init__(self, vocoder: nn.Module):
+        super().__init__()
+        self.vocoder = vocoder
+        self.is_vae = True
+        self.latent_dim = int(vocoder.latent_dim)
+
+    def encode(self, audio: torch.Tensor) -> torch.Tensor:
+        return self.vocoder.encode(audio, sample=False)[0]
+
+    def forward(self, z: torch.Tensor, f0: torch.Tensor) -> torch.Tensor:
+        return self.vocoder.decode(z, f0)
 
 
 class RawMelVocoder(nn.Module):
@@ -232,10 +260,53 @@ def mel_mismatch(data: dict, vocoder_data: dict):
     return None
 
 
+def vocoder_data_for(checkpoint: dict, data: dict) -> dict:
+    """The mel or latent settings ``checkpoint`` exposes for a flow with ``data``."""
+    vocoder_data = checkpoint["config"]["data"]
+    vocoder_model = checkpoint["config"]["vocoder"]["model"]
+    arch = checkpoint.get("architecture")
+    if arch == "nagi_stft_vae":
+        base = {
+            **vocoder_data,
+            "latent_dim": int(vocoder_model["latent_dim"]),
+            "is_vae": True,
+        }
+        if (
+            vocoder_model.get("ref_sample_rate")
+            and int(vocoder_model["ref_sample_rate"]) >= int(data["sample_rate"])
+        ):
+            base["sample_rate"] = int(data["sample_rate"])
+            base["hop_length"] = int(data["hop_length"])
+        return base
+    if (
+        arch == "nagi_stft"
+        and vocoder_model.get("ref_sample_rate")
+        and int(vocoder_model["ref_sample_rate"]) >= int(data["sample_rate"])
+        and int(vocoder_model.get("num_mels", vocoder_data["n_mels"])) == int(data["n_mels"])
+    ):
+        ref_nyquist = float(vocoder_model["ref_sample_rate"]) / 2.0
+        target_nyquist = float(data["sample_rate"]) / 2.0
+        data_fmax = float(data["mel_fmax"])
+        adapted_fmax = (
+            data_fmax if data_fmax in (target_nyquist, ref_nyquist) else float(vocoder_data["mel_fmax"])
+        )
+        return {
+            **vocoder_data,
+            "sample_rate": int(data["sample_rate"]),
+            "hop_length": int(data["hop_length"]),
+            "n_fft": int(data["n_fft"]),
+            "win_length": int(data["win_length"]),
+            "mel_fmax": adapted_fmax,
+            "mel_mean": float(data["mel_mean"]),
+            "mel_std": float(data["mel_std"]),
+        }
+    return vocoder_data
+
+
 def load_vocoder(path: str, data: dict, diffuse: bool = True):
-    """A ChouwaGAN, SiFi-GAN, Wavehax or OpenVPI NSF-HiFiGAN export as a module taking
-    the flow's output for ``data`` and f0 (a ChouwaGAN's through a ``Diffuser``
-    with ``diffuse``), and its mel settings.
+    """A ChouwaGAN, SiFi-GAN, Wavehax, Nagi, Nagi-STFT, Nagi-STFT-VAE or OpenVPI NSF-HiFiGAN export
+    as a module taking the flow's output for ``data`` and f0 (a ChouwaGAN's through a ``Diffuser``
+    with ``diffuse``), and its mel or latent settings.
 
     Raises ``ValueError`` when ``path`` is not one or renders another mel."""
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
@@ -243,6 +314,54 @@ def load_vocoder(path: str, data: dict, diffuse: bool = True):
     if checkpoint.get("kind") != "rectified_vocoder" or architecture not in EXPORT_ARCHITECTURES:
         raise ValueError(f"{path} is not a rectified vocoder export ({', '.join(EXPORT_ARCHITECTURES)}).")
     vocoder_data = checkpoint["config"]["data"]
+    vocoder_model = dict(checkpoint["config"]["vocoder"]["model"])
+    if architecture == "nagi_stft_vae":
+        adapted_data = vocoder_data_for(checkpoint, data)
+        target_sr = int(data["sample_rate"])
+        if int(adapted_data["sample_rate"]) != target_sr:
+            raise ValueError(
+                f"{path} renders {adapted_data['sample_rate']} Hz audio; the flow expects {target_sr} Hz."
+            )
+        if int(adapted_data["hop_length"]) != int(data["hop_length"]):
+            raise ValueError(
+                f"{path} renders hop_length {adapted_data['hop_length']}; the flow expects {data['hop_length']}."
+            )
+        ref_sr = int(vocoder_model.get("ref_sample_rate") or vocoder_data["sample_rate"])
+        vocoder_model["sample_rate"] = target_sr
+        vocoder_model["hop_length"] = int(data["hop_length"])
+        if target_sr != int(vocoder_data["sample_rate"]):
+            ref_n_fft = int(
+                vocoder_model.get("n_fft")
+                or 4 * (int(vocoder_data["hop_length"]) // int(vocoder_model.get("stft_hop_ratio", 2)))
+            )
+            vocoder_model["n_fft"] = int(round(ref_n_fft * float(target_sr) / float(ref_sr) / 2.0)) * 2
+        generator = GENERATORS[architecture](**vocoder_model)
+        generator.load_state_dict(checkpoint["model"])
+        return LatentVocoder(generator).eval(), adapted_data
+    if (
+        architecture == "nagi_stft"
+        and vocoder_model.get("ref_sample_rate")
+        and int(vocoder_model["ref_sample_rate"]) >= int(data["sample_rate"])
+        and int(vocoder_model.get("num_mels", vocoder_data["n_mels"])) == int(data["n_mels"])
+    ):
+        adapted_data = vocoder_data_for(checkpoint, data)
+        mismatch = mel_mismatch(data, adapted_data)
+        if mismatch:
+            raise ValueError(f"{path} renders another mel than the flow's: {mismatch}.")
+        ref_sr = int(vocoder_model["ref_sample_rate"])
+        target_sr = int(data["sample_rate"])
+        ref_n_fft = int(vocoder_model.get("n_fft") or 4 * (int(vocoder_data["hop_length"]) // int(vocoder_model.get("stft_hop_ratio", 2))))
+        vocoder_model["sample_rate"] = target_sr
+        vocoder_model["hop_length"] = int(data["hop_length"])
+        vocoder_model["n_fft"] = (
+            int(round(ref_n_fft * float(target_sr) / float(ref_sr) / 2.0)) * 2
+            if target_sr != ref_sr
+            else ref_n_fft
+        )
+        vocoder_model["mel_fmax"] = float(ref_sr) / 2.0
+        generator = GENERATORS[architecture](**vocoder_model)
+        generator.load_state_dict(checkpoint["model"])
+        return FlowFeatures(generator, data, diffuse, vocoder_data=vocoder_data).eval(), adapted_data
     mismatch = mel_mismatch(data, vocoder_data)
     if mismatch:
         raise ValueError(f"{path} renders another mel than the flow's: {mismatch}.")

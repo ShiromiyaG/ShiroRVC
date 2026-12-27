@@ -205,6 +205,10 @@ class RectifiedPage(Page):
         self.f0_method = _combo(catalog.F0_METHODS, "rmvpe")
         self.steps = SliderSpin(1, 64, 1, decimals=0, value=8)
         self.cfg_scale = SliderSpin(1.0, 5.0, 0.1, decimals=1, value=1.0)
+        self.midpoint = Toggle(
+            _("Force midpoint ODE"),
+            _("Run 2-pass midpoint ODE integration with the dense-end grid even on mean-flow models."),
+        )
         self.index_rate = SliderSpin(0, 1, 0.01, decimals=2, value=0.5)
         self.protect = SliderSpin(0, 0.5, 0.01, decimals=2, value=0.33)
 
@@ -222,6 +226,7 @@ class RectifiedPage(Page):
             Field(_("Search feature ratio"), self.index_rate, _("Index influence.")),
             Field(_("Protect"), self.protect, _("Shields voiceless consonants from the index.")),
         )
+        card.add(self.midpoint)
 
         advanced = Collapsible(_("Advanced settings"), _("pitch, sampling, guidance, index, output"))
         card.add(advanced)
@@ -301,6 +306,7 @@ class RectifiedPage(Page):
             "f0_method": self.f0_method.text(),
             "steps": int(self.steps.value()),
             "cfg_scale": self.cfg_scale.value(),
+            "midpoint": self.midpoint.isChecked(),
             "f0_autotune": self.autotune.isChecked(),
             "f0_autotune_strength": self.autotune_strength.value(),
             "seed": int(self.seed.value()),
@@ -575,8 +581,9 @@ class RectifiedPage(Page):
 
         self.flow_pretrained = Toggle(
             _("Start from a pretrained flow"),
-            _("The default pretrain for the embedder the experiment was extracted with "
-              "(pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth). Off trains from scratch."),
+            _("The default pretrain for the chosen flow version and embedder "
+              "(flow_v3_contentvec_pretrain.pth for v3, flow_v2_contentvec_pretrain.pth for v2, "
+              "pretrain_flow_contentvec.pth for v1, downloaded automatically if missing). Off trains from scratch."),
             checked=True,
         )
         self.flow_custom = Toggle(_("Use my own pretrained flow"), "")
@@ -617,8 +624,15 @@ class RectifiedPage(Page):
               "steps, one included. A resumed run keeps what it started with."),
         )
         self.flow_mean.setChecked(True)
-        advanced.add(self.flow_compile, self.flow_compile_mode_field, self.flow_cache, self.flow_mean,
-                     flow_checkpoints_field, self.flow_fresh)
+        self.flow_version = _combo(["v1", "v2", "v3"], "v2")
+        advanced.add(
+            Field(_("Flow version"), self.flow_version,
+                  _("v1 keeps legacy pretrain compatibility. v2 (default) enables dynamic timbre prototypes, "
+                    "frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss. "
+                    "v3 adds all 4 style-cloning pillars and pairs with Nagi-STFT by default (nagi_stft_vae optional).")),
+            self.flow_compile, self.flow_compile_mode_field, self.flow_cache, self.flow_mean,
+            flow_checkpoints_field, self.flow_fresh,
+        )
 
         self.flow_compile_mode_field.setVisible(False)
         self.flow_compile.toggled.connect(self.flow_compile_mode_field.setVisible)
@@ -785,6 +799,7 @@ class RectifiedPage(Page):
         if name is None:
             return None
         flow = ""
+        flow_version = self.flow_version.text()
         if self.flow_pretrained.isChecked():
             if self.flow_custom.isChecked():
                 flow = self.custom_flow.path()
@@ -792,7 +807,9 @@ class RectifiedPage(Page):
                     return None
             else:
                 # The pretrain has to match the features the experiment was extracted with.
-                flow, embedder, file = catalog.default_flow_pretrain(name)
+                flow, embedder, file = catalog.default_flow_pretrain(name, flow_version=flow_version)
+                if not flow and catalog.is_published_flow_pretrain(file):
+                    flow = "auto"
                 if not flow:
                     self.notify.emit("error", _(
                         "No pretrained flow for {embedder} ({file}) in "
@@ -816,6 +833,7 @@ class RectifiedPage(Page):
             "torch_compile_mode": self.flow_compile_mode.text(),
             "feature_cache": self.flow_cache.isChecked(),
             "mean_flow": self.flow_mean.isChecked(),
+            "flow_version": self.flow_version.text(),
         }
 
     def vocoder_train_args(self) -> dict | None:

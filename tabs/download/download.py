@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from rvc.lib.i18n import _
 
 from core import run_download_script
+from rvc.lib.extras.prerequisites_download import download_sovits_pretraineds
 from rvc.lib.paths import LOGS_DIR
 from rvc.lib.text import format_title
 from rvc.lib.terminal import progress_handle, progress_task, success
@@ -167,6 +168,13 @@ def download_pretrained_model(model, sample_rate):
     success("Pretrained model downloaded.", tag="[DOWNLOAD]")
 
 
+def download_sovits_default_pretrained():
+    gr.Info(_("Downloading so-vits-svc 4.1 pretrained models (G_0.pth, D_0.pth, model_0.pt)..."))
+    download_sovits_pretraineds()
+    gr.Info(_("so-vits-svc 4.1 pretrained models downloaded successfully!"))
+    success("so-vits-svc 4.1 pretrained models downloaded.", tag="[DOWNLOAD]")
+
+
 def update_sample_rate_dropdown(model):
     sample_rates = get_pretrained_sample_rates(model)
     return {
@@ -236,5 +244,12 @@ def download_tab():
         download_pretrained.click(
             fn=download_pretrained_model,
             inputs=[pretrained_model, pretrained_sample_rate],
+            outputs=[],
+        )
+        gr.Markdown(value=_("### so-vits-svc 4.1 Default Pretrains"))
+        download_sovits_pretrain = gr.Button(_("Download so-vits-svc 4.1 Pretrains (GAN G/D + Diffusion)"))
+        download_sovits_pretrain.click(
+            fn=download_sovits_default_pretrained,
+            inputs=[],
             outputs=[],
         )

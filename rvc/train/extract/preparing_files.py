@@ -108,7 +108,7 @@ def apply_embedder_width(config_save_path: str, embedder_model: str) -> None:
 
 
 def generate_config(sample_rate: int, model_path: str, vocoder_arch: str,
-                    embedder_model: str = "contentvec"):
+                    embedder_model: str = "contentvec_tta2x"):
     from rvc.configs.vocoders import normalize_vocoder
 
     vocoder_arch = normalize_vocoder(vocoder_arch)
@@ -150,7 +150,7 @@ def generate_config(sample_rate: int, model_path: str, vocoder_arch: str,
     apply_embedder_width(config_save_path, embedder_model)
 
 def generate_filelist(
-    model_path: str, sample_rate: int, include_mutes: int = 5, embedder_model: str = "contentvec", vocoder_arch: str = "hifi"
+    model_path: str, sample_rate: int, include_mutes: int = 5, embedder_model: str = "contentvec_tta2x", vocoder_arch: str = "hifi"
 ):
     from rvc.configs.vocoders import RECTIFIED_EXTRACTION, normalize_vocoder
 
@@ -205,7 +205,7 @@ def generate_filelist(
 
     options = []
 
-    if embedder_model in ("contentvec", NO_EMBEDDER):
+    if embedder_model in ("contentvec", "contentvec_tta2x", NO_EMBEDDER):
         mute_folder = "mute"
     else:
         mute_folder = "mute_spin_v2"

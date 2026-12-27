@@ -3,6 +3,7 @@ import torch.nn as nn
 from torch.nn import Conv1d
 from typing import Optional
 
+from rvc.lib.algorithm import vits_triton
 from rvc.lib.algorithm.commons import fused_add_tanh_sigmoid_multiply
 
 from torch.nn.utils.parametrizations import weight_norm
@@ -105,19 +106,16 @@ class WaveNet(torch.nn.Module):
                 cond_offset = i * 2 * self.hidden_channels
                 g_l = g[:, cond_offset : cond_offset + 2 * self.hidden_channels, :]
             else:
-                g_l = torch.zeros_like(x_in)
+                g_l = None
 
-            acts = fused_add_tanh_sigmoid_multiply(x_in, g_l, self.hidden_channels)
+            acts = vits_triton.gated_tanh_sigmoid(x_in, g_l)
             acts = self.drop(acts)
 
             res_skip_acts = res_skip_layer(acts)
-            if i < self.n_layers - 1:
-                res_acts = res_skip_acts[:, : self.hidden_channels, :]
-                x = (x + res_acts) * x_mask
-                output = output + res_skip_acts[:, self.hidden_channels :, :]
-            else:
-                output = output + res_skip_acts
-        return output * x_mask
+            x, output = vits_triton.wavenet_res_skip_mask(
+                x, output, res_skip_acts, x_mask, is_last=(i == self.n_layers - 1)
+            )
+        return output
 
     def _cond_weight_norm_module(self):
         """The submodule carrying the parametrisation, factored or not."""

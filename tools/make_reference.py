@@ -111,13 +111,15 @@ def build(
     if not np.isfinite(feats).all():
         raise SystemExit("the embedder produced NaN features; try another file")
 
-    _check(feats, f0_coarse, f0_fine)
+    from rvc.lib.catalog import embedder_upsample_factor
+    upsample_factor = embedder_upsample_factor(embedder)
+    _check(feats, f0_coarse, f0_fine, upsample_factor=upsample_factor)
 
     destination.mkdir(parents=True, exist_ok=True)
     for name, array in zip(REFERENCE_FILES, (feats, f0_coarse, f0_fine)):
         np.save(destination / name, array, allow_pickle=False)
 
-    usable_frames = min(feats.shape[0] * 2, f0_fine.size)
+    usable_frames = min(feats.shape[0] * upsample_factor, f0_fine.size)
     if write_audio:
         # Re-read at the model's rate rather than upsampling the 16 kHz copy the
         # extractor used: a 16 kHz source resampled to 44.1 kHz is empty above
@@ -150,7 +152,12 @@ def build(
     )
 
 
-def _check(feats: np.ndarray, f0_coarse: np.ndarray, f0_fine: np.ndarray) -> None:
+def _check(
+    feats: np.ndarray,
+    f0_coarse: np.ndarray,
+    f0_fine: np.ndarray,
+    upsample_factor: int = 2,
+) -> None:
     """Catch the mistakes that produce a working file with the wrong contents.
 
     None of these can be caught downstream: ``get_reference_sample`` loads the
@@ -171,10 +178,11 @@ def _check(feats: np.ndarray, f0_coarse: np.ndarray, f0_fine: np.ndarray) -> Non
             "curve is bin indices and belongs in ref_f0c"
         )
     ratio = f0_fine.size / max(1, feats.shape[0])
-    if not 1.8 <= ratio <= 2.2:
+    if not (0.9 * upsample_factor <= ratio <= 1.1 * upsample_factor):
         raise SystemExit(
-            f"f0 has {ratio:.2f}x the frames of the features, expected ~2.0; the "
-            "trainer repeats the features by exactly 2 to line them up"
+            f"f0 has {ratio:.2f}x the frames of the features, expected "
+            f"~{upsample_factor:.1f}; the trainer upsamples the features by "
+            f"{upsample_factor} to line them up"
         )
 
 

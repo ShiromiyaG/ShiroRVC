@@ -14,6 +14,9 @@ from pathlib import Path
 from rvc.lib.model_bundle import (
     RECTIFIED_KIND,
     RVC_KIND,
+    SOVITS_DIFFUSION_KIND,
+    SOVITS_GAN_KIND,
+    TRAINING_ARTIFACT_DIRS,
     bundle_kinds,
     is_model_bundle,
     is_model_file,
@@ -30,15 +33,79 @@ from rvc.lib.paths import (
 )
 
 RECTIFIED_PRETRAINED_DIR = MODELS_DIR / "pretraineds" / "rectified"
-#: The default rectified-flow pretrain for each content embedder, in
+#: The default v1 rectified-flow pretrain for each content embedder, in
 #: ``RECTIFIED_PRETRAINED_DIR``; a pretrain only fits the features it was
 #: trained on.
 RECTIFIED_FLOW_PRETRAINS = {
     "contentvec": "pretrain_flow_contentvec.pth",
+    "contentvec_tta2x": "pretrain_flow_contentvec.pth",
     "spin_v2": "pretrain_flow_spin_v2.pth",
+    "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
 }
+#: Default rectified-flow pretrain filenames keyed by flow version (``v1``, ``v2``, ``v3``).
+RECTIFIED_FLOW_PRETRAINS_BY_VERSION = {
+    "v1": RECTIFIED_FLOW_PRETRAINS,
+    "v2": {
+        "contentvec": "flow_v2_contentvec_pretrain.pth",
+        "contentvec_tta2x": "flow_v2_contentvec_pretrain.pth",
+        "spin_v2": "pretrain_flow_spin_v2.pth",
+        "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
+    },
+    "v3": {
+        "contentvec": "flow_v3_contentvec_pretrain.pth",
+        "contentvec_tta2x": "flow_v3_contentvec_pretrain.pth",
+        "spin_v2": "pretrain_flow_spin_v2.pth",
+        "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
+    },
+}
+#: Rectified flow pretrains currently published in ShiroRVC-Resources.
+PUBLISHED_RECTIFIED_FLOW_PRETRAINS = frozenset(
+    {
+        "pretrain_flow_contentvec.pth",
+        "flow_v2_contentvec_pretrain.pth",
+        "flow_v3_contentvec_pretrain.pth",
+    }
+)
+#: Ratio from each embedder's output frame rate to the 100 Hz feature rate.
+#: ``*_tta2x`` embedders interleave a half-stride pass so they land at 100 Hz.
+EMBEDDER_UPSAMPLE_FACTORS = {
+    "contentvec": 2,
+    "contentvec_tta2x": 1,
+    "spin_v2": 2,
+    "spin_v2_tta2x": 1,
+}
+#: Hop of each embedder in 16 kHz samples.
+EMBEDDER_HOPS_16K = {
+    "contentvec": 320,
+    "contentvec_tta2x": 160,
+    "spin_v2": 320,
+    "spin_v2_tta2x": 160,
+}
+#: Feature-space family for pretrain compatibility; ``*_tta2x`` runs the base
+#: checkpoint with 2x TTA, so it shares that checkpoint's feature space.
+EMBEDDER_FAMILIES = {
+    "contentvec": "contentvec",
+    "contentvec_tta2x": "contentvec",
+    "spin_v2": "spin_v2",
+    "spin_v2_tta2x": "spin_v2",
+}
+
+
+def embedder_upsample_factor(embedder_model: str, default: int = 2) -> int:
+    """Factor needed to bring ``embedder_model``'s output frames to 100 Hz."""
+    return EMBEDDER_UPSAMPLE_FACTORS.get(embedder_model, default)
+
+
+def embedder_hop_16k(embedder_model: str, default: int = 320) -> int:
+    """Stride of ``embedder_model``'s output frames in 16 kHz samples."""
+    return EMBEDDER_HOPS_16K.get(embedder_model, default)
+
+
+def embedder_family(embedder_model: str) -> str:
+    """Canonical feature-space name for ``embedder_model``."""
+    return EMBEDDER_FAMILIES.get(embedder_model, embedder_model)
 #: The vocoder a flow trains and renders with when none is picked.
-RECTIFIED_DEFAULT_VOCODER = "nagi2_44.1k_hop512_128bin_vocoder.pth"
+RECTIFIED_DEFAULT_VOCODER = "nagi_stft_48k_hop480_128bin_vocoder.pth"
 
 AUDIO_EXTENSIONS = (
     ".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".mp4",
@@ -93,13 +160,16 @@ def list_models(
         for name in filenames:
             if not is_model_file(name):
                 continue
-            if is_model_bundle(name) and (
-                not bundles or RVC_KIND not in bundle_kinds(os.path.join(dirpath, name))
-            ):
-                continue
-            if not training_checkpoints and name.startswith(("G_", "D_")):
-                continue
-            found.append(relative(os.path.join(dirpath, name)))
+            path = os.path.join(dirpath, name)
+            if is_model_bundle(name):
+                if not bundles or RVC_KIND not in bundle_kinds(path):
+                    continue
+            else:
+                if not training_checkpoints and name.startswith(("G_", "D_")):
+                    continue
+                if stored_kind(path) in (SOVITS_GAN_KIND, SOVITS_DIFFUSION_KIND):
+                    continue
+            found.append(relative(path))
     return sorted(found, key=sort_key)
 
 
@@ -124,6 +194,44 @@ def list_root_flows(logs_dir: Path = LOGS_DIR) -> list[str]:
         for name in filenames:
             path = os.path.join(dirpath, name)
             if name.endswith(".pth") and not name.startswith(("G_", "D_", "F_")) and stored_kind(path) == RECTIFIED_KIND:
+                found.append(relative(path))
+    return sorted(found, key=sort_key)
+
+
+_SOVITS_ROOT_SKIP = TRAINING_ARTIFACT_DIRS | {"dataset", "filelists"}
+
+
+def list_root_sovits_gan_models(logs_dir: Path = LOGS_DIR) -> list[str]:
+    """so-vits-svc 4.1 GAN checkpoints sitting outside a ``sovits/`` subfolder
+    (e.g. directly inside ``logs/<experiment>/``), told apart from RVC and
+    Rectified checkpoints by what the file contains."""
+    found = []
+    for dirpath, _dirnames, filenames in walk_models(logs_dir, skip=_SOVITS_ROOT_SKIP):
+        for name in filenames:
+            if not name.endswith(".pth") or name == "G_0.pth" or name.startswith("D_"):
+                continue
+            path = os.path.join(dirpath, name)
+            if stored_kind(path) == SOVITS_GAN_KIND:
+                found.append(relative(path))
+    return sorted(found, key=sort_key)
+
+
+def list_root_sovits_diffusion_models(logs_dir: Path = LOGS_DIR) -> list[str]:
+    """so-vits-svc 4.1 Diffusion checkpoints sitting outside a ``sovits/``
+    subfolder (e.g. directly inside ``logs/<experiment>/`` or
+    ``logs/<experiment>/diffusion/``)."""
+    found = []
+    for dirpath, _dirnames, filenames in walk_models(logs_dir, skip=_SOVITS_ROOT_SKIP):
+        for name in filenames:
+            if (
+                not name.endswith((".pt", ".pth"))
+                or name == "model_0.pt"
+                or name.endswith(".wav.soft.pt")
+                or name.startswith("kmeans_")
+            ):
+                continue
+            path = os.path.join(dirpath, name)
+            if stored_kind(path) == SOVITS_DIFFUSION_KIND:
                 found.append(relative(path))
     return sorted(found, key=sort_key)
 
@@ -198,7 +306,7 @@ def list_training_models(logs_dir: Path = LOGS_DIR) -> list[str]:
         for entry in logs_dir.iterdir()
         if entry.is_dir()
         and not entry.name.startswith(_TRAINING_DIR_PREFIXES)
-        and entry.name != "zips"
+        and entry.name not in ("zips", "sovits")
     )
 
 
@@ -226,9 +334,19 @@ def default_vocoder(paths: list[str]) -> str | None:
     return max(paths, key=sort_key) if paths else None
 
 
-def default_flow_pretrain(embedder: str, root: Path = RECTIFIED_PRETRAINED_DIR) -> str:
-    """The default rectified-flow pretrain for ``embedder`` when it is on disk, else ""."""
-    name = RECTIFIED_FLOW_PRETRAINS.get(embedder)
+def flow_pretrain_filename(embedder: str, flow_version: str = "v2") -> str:
+    """Expected default rectified-flow pretrain filename for ``embedder`` and ``flow_version``."""
+    table = RECTIFIED_FLOW_PRETRAINS_BY_VERSION.get(str(flow_version).lower(), RECTIFIED_FLOW_PRETRAINS)
+    return table.get(embedder, "")
+
+
+def default_flow_pretrain(
+    embedder: str,
+    root: Path = RECTIFIED_PRETRAINED_DIR,
+    flow_version: str = "v2",
+) -> str:
+    """The default rectified-flow pretrain for ``embedder`` (and ``flow_version``) when on disk, else ""."""
+    name = flow_pretrain_filename(embedder, flow_version)
     path = Path(root) / name if name else None
     return relative(path) if path is not None and path.is_file() else ""
 

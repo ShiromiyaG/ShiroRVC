@@ -33,6 +33,12 @@ CUSTOM_PRETRAINED_DIR = ROOT / "rvc" / "models" / "pretraineds" / "custom"
 RECTIFIED_PRETRAINED_DIR = ROOT / "rvc" / "models" / "pretraineds" / "rectified"
 #: ``rvc.rectified.common.VOCODER_DIR``: the vocoders the flows render through.
 RECTIFIED_VOCODER_DIR = ROOT / "rvc" / "models" / "vocoders"
+#: ``rvc.sovits.common.SOVITS_SUBDIR``: subfolder inside ``logs/<model>/`` for so-vits-svc 4.1.
+SOVITS_SUBDIR = "sovits"
+#: ``rvc.sovits.common.SOVITS_LOGS_DIR``: base logs dir (so-vits-svc 4.1 experiments live in ``logs/<model>/sovits``).
+SOVITS_LOGS_DIR = LOGS_DIR
+#: ``rvc.sovits.common.SOVITS_PRETRAIN_DIR``: so-vits-svc 4.1 pretrains.
+SOVITS_PRETRAIN_DIR = ROOT / "rvc" / "models" / "pretraineds" / "sovits"
 RESOURCE_DIR = PACKAGE_DIR / "resources"
 
 #: Where the GUI keeps its own state.  Deliberately outside ``assets/`` so that

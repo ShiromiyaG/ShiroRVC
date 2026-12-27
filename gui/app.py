@@ -40,6 +40,7 @@ from .widgets.status import StatusBar
 from .views.classic import ClassicRvcPage
 from .views.monitor import MonitorPage
 from .views.rectified import RectifiedPage
+from .views.sovits import SoVitsPage
 from .views.tools import ToolsPage
 from .views.tts import TtsPage
 
@@ -52,9 +53,10 @@ from .i18n import _, N_
 NAV = [
     (N_("Rectified flow"), "flow", N_("Convert and train with the rectified-flow model"), "Ctrl+1"),
     (N_("Classic RVC"), "waveform", N_("Convert and train with VITS-based RVC models"), "Ctrl+2"),
-    (N_("Text to speech"), "speech", N_("Synthesise a line and convert it"), "Ctrl+3"),
-    (N_("Diagnostics"), "spark", N_("Metrics, previews and audio from a run"), "Ctrl+4"),
-    (N_("Utilities"), "sliders", N_("Inspect, blend, download, analyze"), "Ctrl+5"),
+    (N_("so-vits-svc 4.1"), "mic", N_("Convert and train with so-vits-svc 4.1 GAN and Diffusion models"), "Ctrl+3"),
+    (N_("Text to speech"), "speech", N_("Synthesise a line and convert it"), "Ctrl+4"),
+    (N_("Diagnostics"), "spark", N_("Metrics, previews and audio from a run"), "Ctrl+5"),
+    (N_("Utilities"), "sliders", N_("Inspect, blend, download, analyze"), "Ctrl+6"),
 ]
 
 
@@ -236,7 +238,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         # Order must match NAV: the sidebar drives the stack by index.
         self.pages = [
-            RectifiedPage(), ClassicRvcPage(), TtsPage(), MonitorPage(), ToolsPage(),
+            RectifiedPage(), ClassicRvcPage(), SoVitsPage(), TtsPage(), MonitorPage(), ToolsPage(),
         ]
         for page in self.pages:
             page.busy.connect(self._on_page_busy)
@@ -251,6 +253,7 @@ class MainWindow(QMainWindow):
         self.progress_pages = [
             classic.training,
             next(page for page in self.pages if isinstance(page, RectifiedPage)),
+            next(page for page in self.pages if isinstance(page, SoVitsPage)),
         ]
         self._progress_live: dict[QWidget, bool] = {}
         #: The page whose card is in the dock, or None.

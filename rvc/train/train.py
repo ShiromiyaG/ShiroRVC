@@ -603,10 +603,14 @@ def prepare_dataloaders(config, n_gpus, rank, batch_size):
         TextAudioLoaderMultiNSFsid,
     )
 
+    from rvc.lib.catalog import embedder_upsample_factor, experiment_embedder
+
+    embedder_name = experiment_embedder(model_name)
     train_dataset = TextAudioLoaderMultiNSFsid(
         config.data,
         n_mel_bins=config.model.inter_channels,
         content_interpolation=getattr(config.model, "content_interpolation", "nearest"),
+        content_upsample=embedder_upsample_factor(embedder_name),
     )
 
     # Carve a held-out set out of the dataset before anything else sees it;

@@ -281,6 +281,8 @@ def tts_tab(tab=None):
                     "crepe-tiny",
                     "rmvpe",
                     "fcpe",
+                    "swiftf0",
+                    "hybrid",
                 ],
                 value="rmvpe",
                 interactive=True,
@@ -288,8 +290,8 @@ def tts_tab(tab=None):
             embedder_model = gr.Radio(
                 label=_("Embedder Model"),
                 info=_("Model used for learning speaker embedding."),
-                choices=["contentvec", "spin_v2"],
-                value="contentvec",
+                choices=["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"],
+                value="contentvec_tta2x",
                 interactive=True,
             )
             f0_file = gr.File(

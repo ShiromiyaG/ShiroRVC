@@ -7,6 +7,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+try:
+    from rvc.rectified.flow import triton_ops as _flow_triton
+except ImportError:
+    _flow_triton = None
+
 
 class ConvNeXtBlock(nn.Module):
     """``layer_scale`` > 0 starts the branch that small, as DiffSinger's aux
@@ -68,6 +73,8 @@ class _ATanGLU(torch.autograd.Function):
 
 
 def atan_glu(x: torch.Tensor) -> torch.Tensor:
+    if _flow_triton is not None and x.is_cuda and x.shape[-1] % 2 == 0:
+        return _flow_triton.atan_glu(x)
     out, gate = x.chunk(2, dim=-1)
     if torch.is_grad_enabled():
         return _ATanGLU.apply(out, gate)

@@ -283,7 +283,7 @@ def _conversion_settings(batch: bool) -> dict:
                     label=_("Embedder Model"),
                     info=_("Model used for speaker features."),
                     choices=EMBEDDER_MODELS,
-                    value="contentvec",
+                    value="contentvec_tta2x",
                     interactive=True,
                 )
             with gr.Row():

@@ -263,3 +263,55 @@ class CREPE:
         f0 = f0[0].cpu().numpy()
 
         return f0
+
+
+class SwiftF0:
+    def __init__(self, device, sample_rate=16000, hop_size=160, model_name="swift.onnx"):
+        from rvc.lib.predictors.swiftf0 import SwiftF0Predictor
+
+        self.device = device
+        self.sample_rate = sample_rate
+        self.hop_size = hop_size
+        self.model = SwiftF0Predictor(
+            os.path.join("rvc", "models", "predictors", model_name),
+            device=str(device),
+        )
+
+    def get_f0_with_conf(self, x, f0_min=50.0, f0_max=2000.0, p_len=None, threshold=0.5):
+        if torch.is_tensor(x):
+            x = x.detach().cpu().numpy()
+        wav = np.asarray(x, dtype=np.float32)
+        if p_len is None:
+            p_len = wav.shape[0] // self.hop_size + 1
+        return self.model.infer_100hz(wav, int(p_len), f0_min=f0_min, f0_max=f0_max, threshold=threshold)
+
+    def get_f0(self, x, f0_min=50.0, f0_max=2000.0, p_len=None, threshold=0.5):
+        f0, _ = self.get_f0_with_conf(x, f0_min=f0_min, f0_max=f0_max, p_len=p_len, threshold=threshold)
+        return f0
+
+
+class HybridF0:
+    def __init__(self, device, sample_rate=16000, hop_size=160, high_register=None):
+        self.device = device
+        self.sample_rate = sample_rate
+        self.hop_size = hop_size
+        self.rmvpe = RMVPE(
+            device=device,
+            sample_rate=sample_rate,
+            hop_size=hop_size,
+            high_register=high_register,
+        )
+        self.swift = SwiftF0(device=device, sample_rate=sample_rate, hop_size=hop_size)
+
+    def get_f0(self, x, f0_min=50.0, f0_max=2000.0, p_len=None, filter_radius=0.03):
+        from rvc.lib.predictors.swiftf0 import fuse_hybrid_pitch
+
+        if torch.is_tensor(x):
+            x_np = x.detach().cpu().numpy()
+        else:
+            x_np = np.asarray(x, dtype=np.float32)
+        f0_r, conf_r = self.rmvpe.model.infer_from_audio_with_conf(x_np, thred=filter_radius)
+        n_frames = len(f0_r)
+        f0_s, conf_s = self.swift.get_f0_with_conf(x_np, f0_min=f0_min, f0_max=f0_max, p_len=n_frames)
+        f0_hyb, _ = fuse_hybrid_pitch(f0_r, conf_r, f0_s, conf_s)
+        return f0_hyb

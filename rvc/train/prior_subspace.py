@@ -144,11 +144,14 @@ def valley_gradients(net_g, batch: list[list[str]], sr: int, hop: int, max_frame
     device = net_g.emb_g.weight.device
     loaded = []
     for parts in batch:
-        phone = upsample_content(
-            torch.from_numpy(np.load(parts[1])).float(),
-            getattr(net_g, "content_interpolation", "nearest"),
-        ).numpy()
+        phone_np = np.load(parts[1])
         pitch, pitchf = np.load(parts[2]), np.load(parts[3])
+        factor = 1 if abs(len(phone_np) - len(pitch)) < abs(len(phone_np) * 2 - len(pitch)) else 2
+        phone = upsample_content(
+            torch.from_numpy(phone_np).float(),
+            getattr(net_g, "content_interpolation", "nearest"),
+            factor=factor,
+        ).numpy()
         loaded.append((parts, phone, pitch, pitchf))
     frames = min(
         [max_frames] + [min(len(p), len(c), len(f)) for _, p, c, f in loaded]

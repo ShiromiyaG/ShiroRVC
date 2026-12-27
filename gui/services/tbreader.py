@@ -89,15 +89,26 @@ def _scalar_from_value(payload) -> tuple[str, float] | None:
     return tag, value
 
 
-def _scalars_from_event(payload) -> tuple[int, list[tuple[str, float]]]:
-    """``(step, [(tag, value), ...])`` of one ``Event``.
+def _is_session_start(payload) -> bool:
+    """Whether a ``SessionLog`` message carries ``status == START (1)``."""
+    for field, wire, value in _iter_fields(payload):
+        if field == 1 and wire == 0:
+            return value == 1
+    return False
+
+
+def _parse_event(payload) -> tuple[int, list[tuple[str, float]], bool]:
+    """``(step, [(tag, value), ...], is_purge)`` of one ``Event``.
 
     ``payload`` is a ``memoryview`` and stays one all the way down: most of an
     event file by size is preview images and audio, and handing ``bytes``
     copies down copied every one of them just to read the tag in front of it.
+    ``is_purge`` is True for ``SessionLog(status=START)`` events written by
+    ``SummaryWriter(..., purge_step=...)``.
     """
     step = 0
     scalars: list[tuple[str, float]] = []
+    is_purge = False
     for field, _wire, raw in _iter_fields(payload):
         if field == 2:
             step = raw
@@ -107,6 +118,15 @@ def _scalars_from_event(payload) -> tuple[int, list[tuple[str, float]]]:
                     found = _scalar_from_value(sraw)
                     if found:
                         scalars.append(found)
+        elif field == 7:
+            if _is_session_start(raw):
+                is_purge = True
+    return step, scalars, is_purge
+
+
+def _scalars_from_event(payload) -> tuple[int, list[tuple[str, float]]]:
+    """``(step, [(tag, value), ...])`` of one ``Event``."""
+    step, scalars, _ = _parse_event(payload)
     return step, scalars
 
 
@@ -244,12 +264,28 @@ class RunReader:
             payload = view[pos + _HEADER.size: pos + _HEADER.size + length]
             pos = record_end
             try:
-                step, scalars = _scalars_from_event(payload)
+                step, scalars, is_purge = _parse_event(payload)
             except (ValueError, struct.error):
                 continue
+            if is_purge and step > 0:
+                self._purge(step, fresh)
             for tag, value in scalars:
                 self._add(tag, step, value, fresh)
         return pos
+
+    def _purge(self, purge_step: int, fresh: dict) -> None:
+        """Drop every accumulated point at or past ``purge_step`` (TensorBoard's
+        ``SessionLog.START`` semantics on checkpoint resume or fresh restart)."""
+        for tag, (steps, values) in self.series.items():
+            cut = bisect.bisect_left(steps, purge_step)
+            if cut < len(steps):
+                del steps[cut:]
+                del values[cut:]
+                fsteps, fvalues = fresh.setdefault(tag, ([], []))
+                fcut = bisect.bisect_left(fsteps, purge_step)
+                if fcut < len(fsteps):
+                    del fsteps[fcut:]
+                    del fvalues[fcut:]
 
     def _add(self, tag: str, step: int, value: float, fresh: dict) -> None:
         steps, values = self.series.setdefault(tag, ([], []))

@@ -105,7 +105,7 @@ class Engine(QObject):
     def is_training(self) -> bool:
         """Whether a training job was sent and has not answered yet."""
         return any(
-            cmd in ("train", "rectified_train")
+            cmd in ("train", "rectified_train", "sovits_train")
             for cmd, _result, _error in self._pending.values()
         )
 

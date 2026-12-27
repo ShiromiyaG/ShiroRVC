@@ -621,11 +621,14 @@ def get_reference_sample(train_loader, device, config):
         reference_audio = None
         reference_source = reference_path
 
+        f0c = np.load(os.path.join(reference_path, "ref_f0c.npy"))
+        factor = 1 if abs(features.shape[0] - len(f0c)) < abs(features.shape[0] * 2 - len(f0c)) else 2
         phone = upsample_content(
             torch.FloatTensor(features),
             getattr(config.model, "content_interpolation", "nearest"),
+            factor=factor,
         ).unsqueeze(0).to(device)
-        pitch = torch.LongTensor(np.load(os.path.join(reference_path, "ref_f0c.npy"))).unsqueeze(0).to(device)
+        pitch = torch.LongTensor(f0c).unsqueeze(0).to(device)
         pitchf = torch.FloatTensor(np.load(os.path.join(reference_path, "ref_f0f.npy"))).unsqueeze(0).to(device)
 
         # Measure lengths

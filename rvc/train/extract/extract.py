@@ -41,7 +41,7 @@ from rvc.train.extract.noise_mutes import (
     noise_audio,
     prepare_noise_mutes,
 )
-from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE, load_high_register_settings
+from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE, SwiftF0, HybridF0, load_high_register_settings
 from rvc.configs.config import Config
 
 # Load config
@@ -81,6 +81,19 @@ class FeatureInput:
             self.model = FCPE(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.hop_size
             )
+        elif f0_method == "swiftf0":
+            self.model = SwiftF0(
+                device=self.device, sample_rate=self.sample_rate, hop_size=self.hop_size
+            )
+        elif f0_method == "hybrid":
+            high_register = load_high_register_settings()
+            high_register["mode"] = "true_pitch"
+            self.model = HybridF0(
+                device=self.device,
+                sample_rate=self.sample_rate,
+                hop_size=self.hop_size,
+                high_register=high_register,
+            )
         self.f0_method = f0_method
 
     def compute_f0(self, x, p_len=None):
@@ -92,6 +105,10 @@ class FeatureInput:
             f0 = self.model.get_f0(x, filter_radius=0.03)
         elif self.f0_method == "fcpe":
             f0 = self.model.get_f0(x, p_len, filter_radius=0.006, test_time_augmentation=True)
+        elif self.f0_method == "swiftf0":
+            f0 = self.model.get_f0(x, self.f0_min, self.f0_max, p_len)
+        elif self.f0_method == "hybrid":
+            f0 = self.model.get_f0(x, self.f0_min, self.f0_max, p_len, filter_radius=0.03)
         return f0
 
     def coarse_f0(self, f0):
@@ -291,6 +308,10 @@ def _lengths_for(files, lengths):
 
 
 def run_pitch_extraction(files, devices, f0_method, threads, lengths=None):
+    if f0_method in ("swiftf0", "hybrid"):
+        from rvc.lib.predictors.swiftf0 import ensure_swiftf0_model
+
+        ensure_swiftf0_model(os.path.join("rvc", "models", "predictors", "swift.onnx"))
     devices_str = ", ".join(devices)
     info(
         f"Pitch extraction: {f0_method}, {num_processes} threads on {devices_str}.",

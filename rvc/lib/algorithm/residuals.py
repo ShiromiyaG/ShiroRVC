@@ -5,6 +5,7 @@ import torch
 from torch.nn.utils import remove_weight_norm
 from torch.nn.utils.parametrizations import weight_norm
 
+from rvc.lib.algorithm import vits_triton
 from rvc.lib.algorithm.commons import get_padding
 
 
@@ -51,23 +52,27 @@ class ResBlock(torch.nn.Module):
     ):
         """``activated`` is ``leaky_relu(x)`` when the caller already has it:
         the parallel blocks of a stage all start from the same one."""
-        for conv1, conv2 in zip(self.convs1, self.convs2):
+        n = len(self.convs1)
+        use_fused = x_mask is None and vits_triton.can_use_triton(x)
+        for idx, (conv1, conv2) in enumerate(zip(self.convs1, self.convs2)):
             residual = x
             if activated is None:
-                x = torch.nn.functional.leaky_relu(x, LRELU_SLOPE)
+                xt = torch.nn.functional.leaky_relu(x, LRELU_SLOPE)
             else:
-                x, activated = activated, None
+                xt, activated = activated, None
             if x_mask is not None:
-                x = x * x_mask
-            x = conv1(x)
-            # In place on the conv's own output: autograd saves one tensor
-            # here instead of two.
-            x = torch.nn.functional.leaky_relu(x, LRELU_SLOPE, inplace=True)
+                xt = xt * x_mask
+            xt = conv1(xt)
+            xt = torch.nn.functional.leaky_relu(xt, LRELU_SLOPE, inplace=True)
             if x_mask is not None:
-                x = x * x_mask
-            x = conv2(x) + residual
-            if x_mask is not None:
-                x = x * x_mask
+                xt = xt * x_mask
+            out = conv2(xt)
+            if use_fused and idx + 1 < n:
+                x, activated = vits_triton.resblock_add_lrelu(residual, out, LRELU_SLOPE)
+            else:
+                x = out + residual
+                if x_mask is not None:
+                    x = x * x_mask
         return x
 
     def remove_weight_norm(self):

@@ -157,9 +157,10 @@ def holdout_split_indices(
 
 
 class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
-    def __init__(self, hparams, n_mel_bins=192, content_interpolation="nearest"):
+    def __init__(self, hparams, n_mel_bins=192, content_interpolation="nearest", content_upsample=2):
         self.audiopaths_and_text = load_filepaths_and_text(hparams.training_files)
         self.content_interpolation = content_interpolation
+        self.content_upsample = int(content_upsample)
         self.max_wav_value = hparams.max_wav_value
         self.sample_rate = hparams.sample_rate
         self.filter_length = hparams.filter_length
@@ -234,7 +235,11 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
 
     def get_labels(self, phone, pitch, pitchf):
         phone = np.load(phone, allow_pickle=False)
-        phone = upsample_content(torch.from_numpy(phone).float(), self.content_interpolation)
+        phone = upsample_content(
+            torch.from_numpy(phone).float(),
+            self.content_interpolation,
+            factor=self.content_upsample,
+        )
         if debug_shapes:
             print(f"[ Data_Utils [DEBUG]:get_labels] after scaling = {phone.shape}")  # AFTER repeat
 

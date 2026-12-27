@@ -22,7 +22,10 @@ from rvc.lib.terminal import (
     success,
     warning,
 )
+from pathlib import Path
+
 from rvc.lib import index_meta
+from rvc.lib.catalog import embedder_hop_16k, experiment_embedder
 
 install_rich_print()
 
@@ -106,11 +109,11 @@ NPROBE_TARGET_RECALL = 0.90
 SEED = 1234
 
 
-def _frame_energy_mask(audio_path, frames):
+def _frame_energy_mask(audio_path, frames, feature_hop_16k=FEATURE_HOP_16K):
     """Per-frame keep mask for one recording, or ``None`` if it cannot be measured.
 
     The slices are at the project rate, so the hop is scaled off the file's own
-    rate: a feature frame is ``FEATURE_HOP_16K`` samples of 16 kHz audio,
+    rate: a feature frame is ``feature_hop_16k`` samples of 16 kHz audio,
     whatever that comes to here.  Every failure is a reason to keep all frames,
     never to drop them.
     """
@@ -122,7 +125,7 @@ def _frame_energy_mask(audio_path, frames):
         return None
     if audio.ndim == 2:
         audio = audio.mean(axis=1)
-    hop = int(round(FEATURE_HOP_16K * rate / 16000))
+    hop = int(round(feature_hop_16k * rate / 16000))
     if hop < 1 or audio.size < hop:
         return None
 
@@ -181,7 +184,7 @@ def available_speakers(exp_dir):
     return sorted(sid for sid in found if sid is not None)
 
 
-def _load_features(feature_dir, audio_dir, speaker_id=None):
+def _load_features(feature_dir, audio_dir, speaker_id=None, feature_hop_16k=FEATURE_HOP_16K):
     """Concatenate the extracted features, tagging each frame with its origin.
 
     ``utt``/``pos`` are what makes the continuity bonus possible at inference.
@@ -217,7 +220,7 @@ def _load_features(feature_dir, audio_dir, speaker_id=None):
             for extension in (".wav", ".flac", ".ogg", ".mp3"):
                 candidate = os.path.join(audio_dir, stem + extension)
                 if os.path.exists(candidate):
-                    energy = _frame_energy_mask(candidate, array.shape[0])
+                    energy = _frame_energy_mask(candidate, array.shape[0], feature_hop_16k)
                     if energy is not None:
                         dropped_silence += int((keep & ~energy).sum())
                         keep &= energy
@@ -280,7 +283,7 @@ def _frame_density(features, rng):
     return population[assignments]
 
 
-def _select_runs(features, utts, positions, rng, budget):
+def _select_runs(features, utts, positions, rng, budget, run_length=RUN_LENGTH):
     """Keep whole runs of consecutive frames, preferring under-represented ones.
 
     Two things are being bought at once.  Runs preserve local temporal structure,
@@ -295,8 +298,8 @@ def _select_runs(features, utts, positions, rng, budget):
 
     runs = []
     for group in groups:
-        for start in range(0, group.size, RUN_LENGTH):
-            runs.append(group[start : start + RUN_LENGTH])
+        for start in range(0, group.size, run_length):
+            runs.append(group[start : start + run_length])
 
     try:
         density = _frame_density(features, rng)
@@ -342,7 +345,7 @@ def _select_runs(features, utts, positions, rng, budget):
     )
 
 
-def _reduce(features, utts, positions, index_algorithm, rng):
+def _reduce(features, utts, positions, index_algorithm, rng, run_length=RUN_LENGTH):
     """Bring the vector count under ``INDEX_MAX_VECTORS``.
 
     Two ways to give up vectors, and they lose different things:
@@ -397,7 +400,7 @@ def _reduce(features, utts, positions, index_algorithm, rng):
         )
 
     features, utts, positions = _select_runs(
-        features, utts, positions, rng, INDEX_MAX_VECTORS
+        features, utts, positions, rng, INDEX_MAX_VECTORS, run_length=run_length
     )
     return features, utts, positions, "runs"
 
@@ -536,12 +539,18 @@ def main(exp_dir, index_algorithm, index_metric=index_meta.METRIC_L2, speaker_id
         audio_dir = None
         warning("No slices to measure; keeping silent frames.", tag="[INDEX]")
 
-    features, utts, positions = _load_features(feature_dir, audio_dir, speaker_id)
+    embedder = experiment_embedder(model_name, Path(exp_dir).parent)
+    feature_hop_16k = embedder_hop_16k(embedder)
+    run_length = RUN_LENGTH * (FEATURE_HOP_16K // feature_hop_16k)
+
+    features, utts, positions = _load_features(
+        feature_dir, audio_dir, speaker_id, feature_hop_16k=feature_hop_16k
+    )
     info(f"{features.shape[0]} frames of {features.shape[1]} dims.", tag="[INDEX]")
 
     rng = np.random.default_rng(SEED)
     features, utts, positions, selection = _reduce(
-        features, utts, positions, index_algorithm, rng
+        features, utts, positions, index_algorithm, rng, run_length=run_length
     )
 
     count = features.shape[0]

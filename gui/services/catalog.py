@@ -17,9 +17,9 @@ from ..i18n import _
 # Kept in sync with core.py's click choices.  These are small closed sets that
 # the backend validates anyway, so mirroring them costs nothing and keeps the
 # GUI's first paint free of backend imports.
-F0_METHODS = ["rmvpe", "crepe", "crepe-tiny", "fcpe"]
-EMBEDDER_MODELS = ["contentvec", "spin_v2"]
-TRAINING_EMBEDDER_MODELS = ["contentvec", "spin_v2"]
+F0_METHODS = ["rmvpe", "crepe", "crepe-tiny", "fcpe", "swiftf0", "hybrid"]
+EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
+TRAINING_EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
 EXPORT_FORMATS = ["WAV", "MP3", "FLAC", "OGG", "M4A"]
 INDEX_ALGORITHMS = ["Auto", "Faiss", "KMeans"]
 #: How the index ranks neighbours.  "l2" is the default and is what upstream RVC
@@ -138,6 +138,11 @@ INFERENCE_DEFAULTS: dict[str, dict] = {
 RECTIFIED_SAMPLE_RATES = [32000, 40000, 44100, 48000]
 RECTIFIED_DEFAULT_SAMPLE_RATE = 44100
 
+#: Mirror rvc.sovits.common (pure constants, no torch).
+SOVITS_ENCODERS = ["vec768l12_tta2x", "vec768l12"]
+SOVITS_DIFF_SAMPLERS = ["dpm-solver++", "dpm-solver", "ddim", "pndm", "unipc"]
+SOVITS_INFER_MODES = ["gan", "shallow_diffusion", "only_diffusion"]
+
 TTS_RAW_NAME = "tts_output.wav"
 TTS_CONVERTED_NAME = "tts_rvc_output.wav"
 
@@ -210,7 +215,11 @@ def list_dataset_folders() -> list[str]:
 def _rectified_pretrained_exports(kind: str) -> list:
     """``rvc.rectified.common._pretrained_exports``."""
     folder = paths.RECTIFIED_PRETRAINED_DIR
-    return [*folder.glob(f"*_{kind}_*.pth"), *folder.glob(f"*_{kind}.pth")]
+    return sorted({
+        *folder.glob(f"*_{kind}_*.pth"),
+        *folder.glob(f"{kind}_*.pth"),
+        *folder.glob(f"*_{kind}.pth"),
+    })
 
 
 def list_rectified_exports(kind: str) -> list[str]:
@@ -232,7 +241,7 @@ def list_rectified_pretrained(kind: str) -> list[str]:
     patterns = {
         "vocoder_g": ["G_*.pth", "*_vocoder_*.pth", "*_vocoder.pth"],
         "vocoder_d": ["D_*.pth"],
-        "flow": ["F_*.pth", "*_flow_*.pth", "*_flow.pth"],
+        "flow": ["F_*.pth", "*_flow_*.pth", "flow_*.pth", "*_flow.pth"],
     }[kind]
     folder = "flow" if kind == "flow" else "vocoder*"
     shared_dir = paths.RECTIFIED_PRETRAINED_DIR if kind == "flow" else paths.RECTIFIED_VOCODER_DIR
@@ -242,16 +251,24 @@ def list_rectified_pretrained(kind: str) -> list[str]:
         if not pattern.endswith(("G_*.pth", "D_*.pth", "F_*.pth")):
             found += shared_dir.glob(pattern)
     letter = {"vocoder_g": "G", "vocoder_d": "D", "flow": "F"}[kind]
-    return sorted(shared.relative(path) for path in found) + list_custom_pretraineds(letter)
+    return sorted({shared.relative(path) for path in found}) + list_custom_pretraineds(letter)
 
 
-def default_flow_pretrain(model_name: str) -> tuple[str, str, str]:
+def default_flow_pretrain(model_name: str, flow_version: str = "v2") -> tuple[str, str, str]:
     """``(path or "", embedder, file name)`` of the default flow pretrain for
-    the embedder ``model_name`` was extracted with."""
+    the embedder ``model_name`` was extracted with and ``flow_version``."""
     shared = _shared()
     embedder = shared.experiment_embedder(model_name, paths.LOGS_DIR)
-    name = shared.RECTIFIED_FLOW_PRETRAINS.get(embedder, "")
-    return shared.default_flow_pretrain(embedder, paths.RECTIFIED_PRETRAINED_DIR), embedder, name
+    name = shared.flow_pretrain_filename(embedder, flow_version)
+    return (
+        shared.default_flow_pretrain(embedder, paths.RECTIFIED_PRETRAINED_DIR, flow_version=flow_version),
+        embedder,
+        name,
+    )
+
+
+def is_published_flow_pretrain(filename: str) -> bool:
+    return filename in _shared().PUBLISHED_RECTIFIED_FLOW_PRETRAINS
 
 
 def default_rectified_pretrained(kind: str) -> str:
@@ -264,6 +281,66 @@ def default_rectified_pretrained(kind: str) -> str:
         return shared.relative(chosen) if chosen else ""
     found = [str(path) for path in _rectified_pretrained_exports(kind)]
     return shared.relative(max(found, key=shared.sort_key)) if found else ""
+
+
+def _sovits_common():
+    """``rvc.sovits.common``, imported on first use (no torch at module scope)."""
+    from rvc.sovits import common
+
+    return common
+
+
+def list_sovits_experiments() -> list[str]:
+    return _sovits_common().list_experiments(paths.LOGS_DIR)
+
+
+def list_sovits_gan_models() -> list[str]:
+    return _sovits_common().list_gan_models(paths.LOGS_DIR)
+
+
+def list_sovits_diffusion_models() -> list[str]:
+    return _sovits_common().list_diffusion_models(paths.LOGS_DIR)
+
+
+def list_sovits_configs(kind: str = "gan") -> list[str]:
+    return _sovits_common().list_configs(kind, paths.LOGS_DIR)
+
+
+def list_sovits_cluster_or_index() -> list[str]:
+    return _sovits_common().list_cluster_or_index(paths.LOGS_DIR)
+
+
+def list_sovits_pretrained(kind: str) -> list[str]:
+    return _sovits_common().list_pretrained(kind, paths.LOGS_DIR, paths.SOVITS_PRETRAIN_DIR)
+
+
+def guess_sovits_config(model_path: str, kind: str = "gan") -> str:
+    return _sovits_common().guess_config_for(model_path, kind)
+
+
+def guess_sovits_diffusion(gan_model_path: str) -> tuple[str, str]:
+    return _sovits_common().guess_diffusion_for(gan_model_path)
+
+
+def guess_sovits_retrieval(model_path: str) -> tuple[str, bool]:
+    return _sovits_common().guess_retrieval_for(model_path)
+
+
+def read_sovits_speakers(config_path: str) -> list[str]:
+    return _sovits_common().read_speakers_from_config(config_path)
+
+
+def default_sovits_vocoder() -> str:
+    shared = _shared()
+    primary = paths.RECTIFIED_VOCODER_DIR / "pc_nsf_hifigan_44.1k_hop512_128bin_vocoder.pth"
+    for cand in (
+        primary,
+        paths.SOVITS_PRETRAIN_DIR / "nsf_hifigan" / "model",
+        paths.RECTIFIED_VOCODER_DIR / "pc_nsf_hifigan_ft_44.1k_hop512_128bin_vocoder.pth",
+    ):
+        if cand.is_file():
+            return shared.relative(cand)
+    return shared.relative(primary)
 
 
 def vocoders() -> list[tuple[str, str]]:
@@ -349,21 +426,39 @@ def list_runs() -> list[tuple[str, str, float]]:
         return []
 
     found: list[tuple[str, str, float]] = []
+
+    def _record(directory: Path, label: str) -> bool:
+        if directory.is_dir() and _has_events(directory):
+            try:
+                stamp = max(
+                    item.stat().st_mtime
+                    for item in directory.iterdir()
+                    if item.name.startswith("events.out.tfevents")
+                )
+            except (OSError, ValueError):
+                stamp = 0.0
+            found.append((label, str(directory), stamp))
+            return True
+        return False
+
     for entry in paths.LOGS_DIR.iterdir():
         if not entry.is_dir() or entry.name.startswith("."):
             continue
+        if entry.name == paths.SOVITS_SUBDIR:
+            # Read-only fallback for legacy logs/sovits/<name> runs.
+            for sub in entry.iterdir():
+                if not sub.is_dir() or sub.name.startswith("."):
+                    continue
+                _record(sub / "eval", f"sovits/{sub.name} (GAN)")
+                _record(sub / "diffusion" / "eval", f"sovits/{sub.name} (Diffusion)")
+            continue
+
         for directory, label in ((entry / "eval", entry.name), (entry, f"{entry.name} (root)")):
-            if directory.is_dir() and _has_events(directory):
-                try:
-                    stamp = max(
-                        item.stat().st_mtime
-                        for item in directory.iterdir()
-                        if item.name.startswith("events.out.tfevents")
-                    )
-                except (OSError, ValueError):
-                    stamp = 0.0
-                found.append((label, str(directory), stamp))
+            if _record(directory, label):
                 break  # eval/ wins when both exist; it is what the trainer writes
+
+        _record(entry / paths.SOVITS_SUBDIR / "eval", f"{entry.name}/sovits (GAN)")
+        _record(entry / paths.SOVITS_SUBDIR / "diffusion" / "eval", f"{entry.name}/sovits (Diffusion)")
 
     found.sort(key=lambda row: row[2], reverse=True)
     return found

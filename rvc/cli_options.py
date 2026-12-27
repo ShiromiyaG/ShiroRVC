@@ -141,7 +141,7 @@ def inference_options(overrides: dict | None = None) -> list:
         ),
         click.option(
             "--f0_method",
-            type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe"]),
+            type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]),
             default='rmvpe',
             show_default=True,
             help="Choose the pitch extraction algorithm for the conversion. 'rmvpe' is the default and generally recommended.",
@@ -202,8 +202,8 @@ def inference_options(overrides: dict | None = None) -> list:
         ),
         click.option(
             "--embedder_model",
-            type=click.Choice(["contentvec", "spin_v2"]),
-            default='contentvec',
+            type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"]),
+            default='contentvec_tta2x',
             show_default=True,
             help="Choose the model used for generating speaker embeddings.",
         ),
@@ -418,7 +418,7 @@ _EXTRACT_HEAD = [
     click.option("--model_name", type=str, required=True, help="Name of the model."),
     click.option(
         "--f0_method",
-        type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe"]),
+        type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]),
         default='rmvpe',
         show_default=True,
         help="Pitch extraction method to use.",
@@ -441,8 +441,8 @@ _EXTRACT_HEAD = [
 _EXTRACT_TAIL = [
     click.option(
         "--embedder_model",
-        type=click.Choice(["contentvec", "spin_v2"]),
-        default='contentvec',
+        type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"]),
+        default='contentvec_tta2x',
         show_default=True,
         help="Choose the model used for generating speaker embeddings.",
     ),
@@ -676,6 +676,7 @@ RECTIFIED_TRAIN_FLOW_OWN = [
     ),
     click.option("--feature_cache", type=click.BOOL, default=True, show_default=True, help="Write the features and the augmented copies to logs/<model>/flow_cache once and train from them, in batches of whole clips. Off augments as it goes, in fixed segments, and writes nothing."),
     click.option("--mean_flow", type=click.BOOL, default=True, show_default=True, help="Also train the mean velocity (MeanFlow), which inference then takes in any number of steps, one included. A resumed run keeps what it started with."),
+    click.option("--flow_version", type=click.Choice(["v1", "v2", "v3"]), default="v2", show_default=True, help="Flow architecture version: v1 (legacy pretrain compatibility), v2 (default: dynamic timbre prototypes, frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss), or v3 (v2 + all 4 style-cloning pillars, compatible with v2 vocoders)."),
 ]
 
 # ---- rectified_preprocess / rectified_extract ----
@@ -723,7 +724,7 @@ RECTIFIED_INFER_OWN = [
     click.option("--index_path", type=str, default="", help="Optional RVC index over the voice model's training features."),
     click.option("--sid", type=int, default=0, show_default=True, help="Speaker ID for multi-speaker models."),
     click.option("--pitch", type=click.IntRange(-24, 24), default=0, show_default=True, help="Pitch shift in semitones."),
-    click.option("--f0_method", type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe"]), default="rmvpe", show_default=True, help="Pitch extraction algorithm."),
+    click.option("--f0_method", type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]), default="rmvpe", show_default=True, help="Pitch extraction algorithm."),
     click.option("--f0_autotune", type=click.BOOL, default=False, show_default=True, help="Apply autotune."),
     click.option("--f0_autotune_strength", type=click.FloatRange(0, 1), default=1.0, show_default=True, help="Higher values snap pitch to the chromatic grid."),
     click.option("--f0_median", type=click.IntRange(0, 10), default=0, show_default=True, help="Median over this many 10 ms frames either side of each voiced frame. 0 turns it off."),

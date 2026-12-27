@@ -30,6 +30,8 @@ from rvc.lib.terminal import (
 install_rich_print()
 
 from rvc.lib.extras.prerequisites_download import (
+    download_rectified_pretraineds,
+    download_sovits_pretraineds,
     download_vocoder_pretraineds,
     prequisites_download_pipeline,
 )
@@ -596,6 +598,7 @@ def run_rectified_infer_script(
     f0_method: str = "rmvpe",
     steps: int = 8,
     cfg_scale: float = 1.0,
+    midpoint: bool = False,
     f0_autotune: bool = False,
     f0_autotune_strength: float = 1.0,
     seed: int = 0,
@@ -653,7 +656,7 @@ def run_rectified_infer_script(
             f0_method, int(pitch), bool(f0_autotune), float(f0_autotune_strength),
             int(f0_median), bool(f0_octave_fix),
         ),
-        sampling=SamplingOptions(steps=int(steps), cfg_scale=float(cfg_scale)),
+        sampling=SamplingOptions(steps=int(steps), cfg_scale=float(cfg_scale), midpoint=bool(midpoint)),
         index=IndexOptions(
             float(index_rate), int(index_k), float(index_power), float(index_continuity), float(protect)
         ),
@@ -754,13 +757,31 @@ def run_rectified_flow_train_script(
     torch_compile_mode: str = "default",
     feature_cache: bool = True,
     mean_flow: bool = True,
+    flow_version: str = "v2",
 ):
+    if pretrained_flow == "auto":
+        from rvc.lib import catalog as rvc_catalog
+
+        embedder = rvc_catalog.experiment_embedder(model_name)
+        pretrained_flow = rvc_catalog.default_flow_pretrain(embedder, flow_version=flow_version)
+        if not pretrained_flow:
+            download_rectified_pretraineds(
+                flow_version=flow_version,
+                embedder=embedder,
+                include_vocoder=False,
+            )
+            pretrained_flow = rvc_catalog.default_flow_pretrain(embedder, flow_version=flow_version)
     if not vocoder:
         # The default vocoder, as every interface picks when left empty, among
-        # those that render the experiment's mel.
-        from rvc.lib.catalog import relative
-        from rvc.rectified.common import default_pretrained, load_run_config
+        # those that render the experiment's mel. Download Nagi-STFT on demand
+        # for v2/v3 if it is not present yet.
+        from rvc.lib.catalog import RECTIFIED_DEFAULT_VOCODER, relative
+        from rvc.rectified.common import VOCODER_DIR, default_pretrained, load_run_config
 
+        if str(flow_version).lower() in ("v2", "v3") and not os.path.isfile(
+            os.path.join(VOCODER_DIR, RECTIFIED_DEFAULT_VOCODER)
+        ):
+            download_rectified_pretraineds(include_vocoder=True)
         vocoder = default_pretrained("vocoder", load_run_config(model_name)["data"])
         vocoder = relative(vocoder) if vocoder else ""
     return _run_rectified_trainer(
@@ -781,6 +802,7 @@ def run_rectified_flow_train_script(
             "torch_compile_mode": str(torch_compile_mode),
             "feature_cache": bool(feature_cache),
             "mean_flow": bool(mean_flow),
+            "flow_version": str(flow_version),
         },
     )
 
@@ -798,6 +820,353 @@ def _stop_rectified_at_exit():
 
 
 atexit.register(_stop_rectified_at_exit)
+
+
+# so-vits-svc 4.1
+sovits_process = None
+
+
+@lru_cache(maxsize=1)
+def import_sovits_converter():
+    from rvc.sovits.infer import SoVitsConverter
+
+    return SoVitsConverter()
+
+
+def _run_sovits_stage(script: str, spec: dict, tag: str) -> str:
+    from rvc.sovits.common import experiment_dir
+
+    exp_dir = experiment_dir(spec["model_name"])
+    os.makedirs(exp_dir, exist_ok=True)
+    spec_path = os.path.join(str(exp_dir), f"{script}_spec.json")
+    with open(spec_path, "w", encoding="utf-8") as handle:
+        json.dump(spec, handle, indent=4)
+    command = [python, os.path.join(ROOT, "rvc", "sovits", f"{script}.py"), spec_path]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL)
+    if result.returncode != 0:
+        return (
+            f"so-vits-svc {script} failed ({describe_exit_code(result.returncode)}). "
+            "See the terminal for the error."
+        )
+    return f"so-vits-svc {script} completed successfully."
+
+
+def _run_sovits_trainer(script: str, spec: dict) -> str:
+    global sovits_process
+
+    from rvc.sovits.common import diffusion_dir, experiment_dir
+
+    model_dir = diffusion_dir(spec["model_name"]) if script == "train_diff" else experiment_dir(spec["model_name"])
+    os.makedirs(model_dir, exist_ok=True)
+    spec_path = os.path.join(str(model_dir), f"{script}_spec.json")
+    with open(spec_path, "w", encoding="utf-8") as handle:
+        json.dump(spec, handle, indent=4)
+    command = [python, os.path.join(ROOT, "rvc", "sovits", f"{script}.py"), spec_path]
+    sovits_process = spawn_trainer(command)
+    code = sovits_process.wait()
+    if code != 0:
+        return (
+            f"so-vits-svc training failed ({describe_exit_code(code)}). "
+            "See the terminal for the error."
+        )
+    return "so-vits-svc training has been successfully completed or stopped."
+
+
+def run_sovits_preprocess_script(
+    model_name: str,
+    dataset_path: str,
+    speech_encoder: str = "vec768l12_tta2x",
+    sample_rate: int = 44100,
+    cut_preprocess: str = "New Automatic",
+    process_effects: bool = True,
+    noise_reduction: bool = False,
+    clean_strength: float = 0.5,
+    chunk_len: float = 3.0,
+    overlap_len: float = 0.36,
+    normalization_mode: str = "pre_peak_rvc",
+    rms_norm_db: float = -16.0,
+    loading_resampling: str = "ffmpeg",
+    cpu_threads: int = DEFAULT_CPU_THREADS,
+    vol_aug: bool = False,
+    tiny: bool = False,
+    vocoder_ckpt: str = "",
+):
+    return _run_sovits_stage(
+        "preprocess",
+        {
+            "model_name": model_name,
+            "dataset_path": dataset_path,
+            "speech_encoder": str(speech_encoder),
+            "sample_rate": int(sample_rate),
+            "cut_preprocess": str(cut_preprocess),
+            "process_effects": bool(process_effects),
+            "noise_reduction": bool(noise_reduction),
+            "clean_strength": float(clean_strength),
+            "chunk_len": float(chunk_len),
+            "overlap_len": float(overlap_len),
+            "normalization_mode": str(normalization_mode),
+            "rms_norm_db": float(rms_norm_db),
+            "loading_resampling": str(loading_resampling),
+            "cpu_threads": int(cpu_threads),
+            "vol_aug": bool(vol_aug),
+            "tiny": bool(tiny),
+            "vocoder_ckpt": vocoder_ckpt or "",
+        },
+        "[SOVITS]",
+    )
+
+
+def run_sovits_extract_script(
+    model_name: str,
+    f0_predictor: str = "rmvpe",
+    speech_encoder: str = "",
+    use_diff: bool = True,
+    gpu: str = "0",
+    cpu_threads: int = DEFAULT_CPU_THREADS,
+    feature_precision: str = "fp32",
+    vocoder_ckpt: str = "",
+    overwrite: bool = False,
+):
+    if use_diff and (not vocoder_ckpt or not os.path.isfile(vocoder_ckpt)):
+        from rvc.sovits.common import SOVITS_DEFAULT_VOCODER
+        from rvc.lib.paths import MODELS_DIR
+
+        default_voc = MODELS_DIR / "vocoders" / SOVITS_DEFAULT_VOCODER
+        if not default_voc.is_file():
+            download_sovits_pretraineds("vocoder")
+    return _run_sovits_stage(
+        "extract",
+        {
+            "model_name": model_name,
+            "f0_predictor": str(f0_predictor),
+            "speech_encoder": str(speech_encoder or ""),
+            "use_diff": bool(use_diff),
+            "gpu": str(gpu),
+            "cpu_threads": int(cpu_threads),
+            "feature_precision": str(feature_precision or "fp32"),
+            "vocoder_ckpt": vocoder_ckpt or "",
+            "overwrite": bool(overwrite),
+        },
+        "[SOVITS]",
+    )
+
+
+def run_sovits_gan_train_script(
+    model_name: str,
+    total_epochs: int = 500,
+    save_every: int = 10,
+    batch_size: int = 6,
+    learning_rate: float = 0.0001,
+    gpu: str = "0",
+    pretrained: bool = True,
+    custom_pretrained: bool = False,
+    pretrained_g: str = "",
+    pretrained_d: str = "",
+    keep_ckpts: int = 3,
+    eval_interval: int = 0,
+    all_in_mem: bool = False,
+    fresh: bool = False,
+    precision: str = "auto",
+    use_lr_final_ratio: bool = True,
+    lr_final_ratio: float = 0.25,
+    save_weight_models: bool = True,
+):
+    if pretrained:
+        if custom_pretrained or pretrained_g or pretrained_d:
+            pg = pretrained_g or ""
+            pd = pretrained_d or ""
+        else:
+            from rvc.lib.catalog import relative
+            from rvc.sovits.common import default_pretrained_path
+
+            download_sovits_pretraineds("gan")
+            pg = relative(default_pretrained_path("gan_g"))
+            pd = relative(default_pretrained_path("gan_d"))
+    else:
+        pg, pd = "", ""
+
+    return _run_sovits_trainer(
+        "train_gan",
+        {
+            "model_name": model_name,
+            "total_epochs": int(total_epochs),
+            "save_every": int(save_every),
+            "batch_size": int(batch_size),
+            "learning_rate": float(learning_rate or 0.0),
+            "gpu": str(gpu),
+            "pretrained": bool(pretrained),
+            "pretrained_g": pg,
+            "pretrained_d": pd,
+            "keep_ckpts": int(keep_ckpts),
+            "eval_interval": int(eval_interval),
+            "all_in_mem": bool(all_in_mem),
+            "fresh": bool(fresh),
+            "precision": _resolve_precision(precision),
+            "use_lr_final_ratio": bool(use_lr_final_ratio),
+            "lr_final_ratio": float(lr_final_ratio),
+            "save_weight_models": bool(save_weight_models),
+        },
+    )
+
+
+def run_sovits_diffusion_train_script(
+    model_name: str,
+    total_epochs: int = 500,
+    save_every: int = 10,
+    batch_size: int = 16,
+    learning_rate: float = 0.0001,
+    gpu: str = "0",
+    pretrained: bool = True,
+    custom_pretrained: bool = False,
+    pretrained_diffusion: str = "",
+    vocoder_ckpt: str = "",
+    k_step_max: int = 0,
+    duration: float = 2.0,
+    keep_ckpts: int = 3,
+    eval_interval: int = 0,
+    cache_all_data: bool = True,
+    cache_device: str = "cpu",
+    save_opt: bool = False,
+    fresh: bool = False,
+    precision: str = "auto",
+    use_lr_final_ratio: bool = True,
+    lr_final_ratio: float = 0.1,
+    save_weight_models: bool = True,
+):
+    if pretrained:
+        if custom_pretrained or pretrained_diffusion:
+            pre_diff = pretrained_diffusion or ""
+        else:
+            from rvc.lib.catalog import relative
+            from rvc.sovits.common import default_pretrained_path
+
+            download_sovits_pretraineds("diffusion")
+            pre_diff = relative(default_pretrained_path("diffusion"))
+    else:
+        pre_diff = ""
+
+    if not vocoder_ckpt or not os.path.isfile(vocoder_ckpt):
+        from rvc.lib.paths import MODELS_DIR
+        from rvc.sovits.common import SOVITS_DEFAULT_VOCODER
+
+        if not (MODELS_DIR / "vocoders" / SOVITS_DEFAULT_VOCODER).is_file():
+            download_sovits_pretraineds("vocoder")
+
+    return _run_sovits_trainer(
+        "train_diff",
+        {
+            "model_name": model_name,
+            "total_epochs": int(total_epochs),
+            "save_every": int(save_every),
+            "batch_size": int(batch_size),
+            "learning_rate": float(learning_rate or 0.0),
+            "gpu": str(gpu),
+            "pretrained": bool(pretrained),
+            "pretrained_diffusion": pre_diff,
+            "vocoder_ckpt": vocoder_ckpt or "",
+            "k_step_max": int(k_step_max),
+            "duration": float(duration),
+            "keep_ckpts": int(keep_ckpts),
+            "eval_interval": int(eval_interval),
+            "cache_all_data": bool(cache_all_data),
+            "cache_device": str(cache_device),
+            "save_opt": bool(save_opt),
+            "fresh": bool(fresh),
+            "precision": _resolve_precision(precision),
+            "use_lr_final_ratio": bool(use_lr_final_ratio),
+            "lr_final_ratio": float(lr_final_ratio),
+            "save_weight_models": bool(save_weight_models),
+        },
+    )
+
+
+def run_sovits_index_script(model_name: str, mode: str = "index", n_clusters: int = 10000):
+    return _run_sovits_stage(
+        "train_index",
+        {"model_name": model_name, "mode": str(mode), "n_clusters": int(n_clusters)},
+        "[SOVITS]",
+    )
+
+
+def stop_sovits_train_script():
+    if sovits_process is None or sovits_process.poll() is not None:
+        return "No so-vits-svc training process is running."
+    return stop_trainer(sovits_process)
+
+
+def _stop_sovits_at_exit():
+    if sovits_process is not None and sovits_process.poll() is None:
+        info("Interface is exiting; stopping the so-vits-svc training run.", tag="[TRAINING]")
+        stop_trainer(sovits_process)
+
+
+atexit.register(_stop_sovits_at_exit)
+
+
+def run_sovits_infer_script(
+    input_path: str,
+    output_path: str,
+    model_path: str = "",
+    config_path: str = "",
+    speaker: str = "",
+    pitch: int = 0,
+    f0_method: str = "rmvpe",
+    mode: str = "gan",
+    diffusion_model_path: str = "",
+    diffusion_config_path: str = "",
+    k_step: int = 100,
+    diff_method: str = "dpm-solver++",
+    diff_speedup: int = 10,
+    second_encoding: bool = False,
+    auto_predict_f0: bool = False,
+    noice_scale: float = 0.4,
+    cluster_model_path: str = "",
+    cluster_infer_ratio: float = 0.0,
+    feature_retrieval: bool = True,
+    nsf_hifigan_enhance: bool = False,
+    enhancer_adaptive_key: int = 0,
+    loudness_envelope_adjustment: float = 1.0,
+    split_audio: bool = False,
+    silence_gate_db: float = -60.0,
+    cr_threshold: float = 0.05,
+    export_format: str = "WAV",
+    **_legacy_slicing,
+):
+    written = import_sovits_converter().convert(
+        input_path=input_path,
+        output_path=output_path,
+        model_path=model_path or "",
+        config_path=config_path or "",
+        speaker=speaker or "",
+        pitch=int(pitch),
+        f0_method=str(f0_method),
+        mode=str(mode),
+        diffusion_model_path=diffusion_model_path or "",
+        diffusion_config_path=diffusion_config_path or "",
+        k_step=int(k_step),
+        diff_method=str(diff_method),
+        diff_speedup=int(diff_speedup),
+        second_encoding=bool(second_encoding),
+        auto_predict_f0=bool(auto_predict_f0),
+        noice_scale=float(noice_scale),
+        cluster_model_path=cluster_model_path or "",
+        cluster_infer_ratio=float(cluster_infer_ratio),
+        feature_retrieval=bool(feature_retrieval),
+        nsf_hifigan_enhance=bool(nsf_hifigan_enhance),
+        enhancer_adaptive_key=int(enhancer_adaptive_key),
+        loudness_envelope_adjustment=float(loudness_envelope_adjustment),
+        split_audio=bool(split_audio),
+        silence_gate_db=float(silence_gate_db),
+        cr_threshold=float(cr_threshold),
+        export_format=str(export_format),
+    )
+    if written is None:
+        return "so-vits-svc conversion failed; see the terminal for the error.", None
+    return f"File {input_path} converted successfully. Saved to: {written}", written
+
+
+def unload_sovits_models():
+    import_sovits_converter().unload()
 
 
 # Index
@@ -1016,6 +1385,106 @@ def rectified_train_vocoder(**kwargs):
 def rectified_infer(**kwargs):
     """Convert one audio file with a rectified-flow model and vocoder."""
     message, written = run_rectified_infer_script(**kwargs)
+    print(message)
+    if written is None:
+        raise SystemExit(1)
+
+
+@cli.command("sovits_preprocess")
+@click.option("--model_name", required=True)
+@click.option("--dataset_path", required=True)
+@click.option("--speech_encoder", default="vec768l12_tta2x", show_default=True)
+@click.option("--sample_rate", type=int, default=44100, show_default=True)
+@click.option("--cut_preprocess", default="New Automatic", show_default=True)
+@click.option("--process_effects", type=bool, default=True, show_default=True)
+@click.option("--noise_reduction", type=bool, default=False, show_default=True)
+@click.option("--clean_strength", type=float, default=0.5, show_default=True)
+@click.option("--chunk_len", type=float, default=3.0, show_default=True)
+@click.option("--overlap_len", type=float, default=0.36, show_default=True)
+@click.option("--normalization_mode", default="pre_peak_rvc", show_default=True)
+@click.option("--rms_norm_db", type=float, default=-16.0, show_default=True)
+@click.option("--loading_resampling", default="ffmpeg", show_default=True)
+@click.option("--vol_aug", type=bool, default=False, show_default=True)
+@click.option("--tiny", type=bool, default=False, show_default=True)
+@click.option("--cpu_threads", type=int, default=DEFAULT_CPU_THREADS, show_default=True)
+def sovits_preprocess(**kwargs):
+    """Preprocess a dataset for so-vits-svc 4.1 (using Classic RVC's preprocessing pipeline)."""
+    print(run_sovits_preprocess_script(**kwargs))
+
+
+@cli.command("sovits_extract")
+@click.option("--model_name", required=True)
+@click.option("--f0_predictor", default="rmvpe", show_default=True)
+@click.option("--speech_encoder", default="", show_default=True)
+@click.option("--use_diff", type=bool, default=True, show_default=True)
+@click.option("--gpu", default="0", show_default=True)
+@click.option("--cpu_threads", type=int, default=DEFAULT_CPU_THREADS, show_default=True)
+@click.option("--feature_precision", type=click.Choice(["fp32", "fp16"]), default="fp32", show_default=True)
+def sovits_extract(**kwargs):
+    """Extract ContentVec, F0, spec, volume and diffusion mels for so-vits-svc 4.1."""
+    print(run_sovits_extract_script(**kwargs))
+
+
+@cli.command("sovits_train_gan")
+@click.option("--model_name", required=True)
+@click.option("--total_epochs", type=int, default=500, show_default=True)
+@click.option("--save_every", type=int, default=10, show_default=True)
+@click.option("--batch_size", type=int, default=6, show_default=True)
+@click.option("--learning_rate", type=float, default=0.0001, show_default=True)
+@click.option("--gpu", default="0", show_default=True)
+@click.option("--pretrained", type=bool, default=True, show_default=True)
+@click.option("--custom_pretrained", type=bool, default=False, show_default=True)
+@click.option("--pretrained_g", default="")
+@click.option("--pretrained_d", default="")
+@click.option("--fresh", type=bool, default=False)
+@click.option("--precision", default="auto", show_default=True)
+@click.option("--use_lr_final_ratio", type=bool, default=True, show_default=True)
+@click.option("--lr_final_ratio", type=float, default=0.25, show_default=True)
+@click.option("--save_weight_models", type=bool, default=True, show_default=True)
+def sovits_train_gan(**kwargs):
+    """Train so-vits-svc 4.1 GAN model."""
+    print(run_sovits_gan_train_script(**kwargs))
+
+
+@cli.command("sovits_train_diffusion")
+@click.option("--model_name", required=True)
+@click.option("--total_epochs", type=int, default=500, show_default=True)
+@click.option("--save_every", type=int, default=10, show_default=True)
+@click.option("--batch_size", type=int, default=16, show_default=True)
+@click.option("--learning_rate", type=float, default=0.0001, show_default=True)
+@click.option("--gpu", default="0", show_default=True)
+@click.option("--pretrained", type=bool, default=True, show_default=True)
+@click.option("--custom_pretrained", type=bool, default=False, show_default=True)
+@click.option("--pretrained_diffusion", default="")
+@click.option("--k_step_max", type=int, default=0, show_default=True)
+@click.option("--fresh", type=bool, default=False)
+@click.option("--precision", default="auto", show_default=True)
+@click.option("--use_lr_final_ratio", type=bool, default=True, show_default=True)
+@click.option("--lr_final_ratio", type=float, default=0.1, show_default=True)
+@click.option("--save_weight_models", type=bool, default=True, show_default=True)
+def sovits_train_diffusion(**kwargs):
+    """Train so-vits-svc 4.1 Shallow / Full Diffusion model."""
+    print(run_sovits_diffusion_train_script(**kwargs))
+
+
+@cli.command("sovits_infer")
+@click.option("--input_path", required=True)
+@click.option("--output_path", required=True)
+@click.option("--model_path", default="")
+@click.option("--config_path", default="")
+@click.option("--speaker", default="")
+@click.option("--pitch", type=int, default=0, show_default=True)
+@click.option("--f0_method", default="rmvpe", show_default=True)
+@click.option("--mode", type=click.Choice(["gan", "shallow_diffusion", "only_diffusion"]), default="gan", show_default=True)
+@click.option("--diffusion_model_path", default="")
+@click.option("--diffusion_config_path", default="")
+@click.option("--k_step", type=int, default=100, show_default=True)
+@click.option("--split_audio", type=bool, default=False, show_default=True)
+@click.option("--silence_gate_db", type=float, default=-60.0, show_default=True)
+@click.option("--export_format", default="WAV", show_default=True)
+def sovits_infer(**kwargs):
+    """Run so-vits-svc 4.1 inference."""
+    message, written = run_sovits_infer_script(**kwargs)
     print(message)
     if written is None:
         raise SystemExit(1)

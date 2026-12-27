@@ -216,6 +216,66 @@ def cmd_rectified_flow_info(args):
         return {"submodels": [], "submodel": "", "speakers": [0], "vocoder": ""}
 
 
+def cmd_sovits_preprocess(args):
+    msg = _core().run_sovits_preprocess_script(**args)
+    if "failed" in msg.lower():
+        raise RuntimeError(msg)
+    return {"message": msg}
+
+
+def cmd_sovits_extract(args):
+    msg = _core().run_sovits_extract_script(**args)
+    if "failed" in msg.lower():
+        raise RuntimeError(msg)
+    return {"message": msg}
+
+
+def cmd_sovits_train(args):
+    args = dict(args)
+    part = args.pop("part", "gan")
+    core = _core()
+    run = (
+        core.run_sovits_gan_train_script
+        if part == "gan"
+        else core.run_sovits_diffusion_train_script
+    )
+    message = run(**args)
+    if core.sovits_process is not None and core.sovits_process.returncode:
+        raise RuntimeError(message)
+    return {"message": message}
+
+
+def cmd_stop_sovits_train(args):
+    return {"message": _core().stop_sovits_train_script()}
+
+
+def cmd_sovits_index(args):
+    msg = _core().run_sovits_index_script(**args)
+    if "failed" in msg.lower():
+        raise RuntimeError(msg)
+    return {"message": msg}
+
+
+def cmd_sovits_infer(args):
+    message, written = _core().run_sovits_infer_script(**args)
+    if not written:
+        raise RuntimeError(message)
+    return {"message": message, "preview": written}
+
+
+def cmd_sovits_unload(args):
+    _core().unload_sovits_models()
+    return {"message": "so-vits-svc models unloaded."}
+
+
+def cmd_sovits_model_info(args):
+    from rvc.sovits.common import read_speakers_for_model
+
+    path = args.get("model_path") or ""
+    kind = args.get("kind") or "gan"
+    return {"speakers": read_speakers_for_model(path, kind=kind)}
+
+
 def cmd_index(args):
     return {"message": _core().run_index_script(**args)}
 
@@ -350,6 +410,14 @@ HANDLERS = {
     "stop_rectified_train": cmd_stop_rectified_train,
     "rectified_unload": cmd_rectified_unload,
     "rectified_flow_info": cmd_rectified_flow_info,
+    "sovits_preprocess": cmd_sovits_preprocess,
+    "sovits_extract": cmd_sovits_extract,
+    "sovits_train": cmd_sovits_train,
+    "stop_sovits_train": cmd_stop_sovits_train,
+    "sovits_index": cmd_sovits_index,
+    "sovits_infer": cmd_sovits_infer,
+    "sovits_unload": cmd_sovits_unload,
+    "sovits_model_info": cmd_sovits_model_info,
     "model_info": cmd_model_info,
     "blend": cmd_blend,
     "download": cmd_download,
@@ -365,7 +433,7 @@ HANDLERS = {
 #: Commands answered on the reader thread rather than queued behind the running
 #: job.  Stopping a training run is the whole point: it has to be dispatchable
 #: precisely while a job is occupying the worker.
-CONTROL = {"ping", "stop_train", "stop_rectified_train"}
+CONTROL = {"ping", "stop_train", "stop_rectified_train", "stop_sovits_train"}
 
 #: Commands that get a thread of their own instead of a place in the queue.
 #: ``run_train_script`` waits on the trainer process for the whole run, and a
@@ -373,7 +441,7 @@ CONTROL = {"ping", "stop_train", "stop_rectified_train"}
 #: for hours.  The trainer is a process of its own, so converting beside it is
 #: what the web interface has always allowed; the queue is for work that would
 #: actually collide.
-DETACHED = {"train", "rectified_train"}
+DETACHED = {"train", "rectified_train", "sovits_train"}
 #: Detached commands running now, so a second one of the same kind is refused
 #: rather than started on top of the first.
 _detached: set[str] = set()
@@ -456,7 +524,8 @@ def _stop_training_before_exit() -> None:
     if core is None:
         return
     for attr, stop in (("training_process", "stop_train_script"),
-                       ("rectified_process", "stop_rectified_train_script")):
+                       ("rectified_process", "stop_rectified_train_script"),
+                       ("sovits_process", "stop_sovits_train_script")):
         process = getattr(core, attr, None)
         if process is None or process.poll() is not None:
             continue

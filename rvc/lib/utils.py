@@ -92,17 +92,24 @@ def load_embedder_model(embedder_model):
     logging.getLogger("torch").setLevel(logging.ERROR)
 
     embedder_root = os.path.join(MODELS_DIR, "embedders")
+    contentvec_dir = os.path.join(embedder_root, "contentvec")
+    contentvec_bin = "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/pytorch_model.bin"
+    contentvec_cfg = "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/config.json"
     embedding_list = {
-        "contentvec": os.path.join(embedder_root, "contentvec"),
+        "contentvec": contentvec_dir,
+        "contentvec_tta2x": contentvec_dir,
         "spin_v2": os.path.join(embedder_root, "spin_v2"),
+        "spin_v2_tta2x": os.path.join(embedder_root, "spin_v2"),
     }
 
     online_embedders = {
-        "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/pytorch_model.bin",
+        "contentvec": contentvec_bin,
+        "contentvec_tta2x": contentvec_bin,
     }
 
     config_files = {
-        "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/config.json",
+        "contentvec": contentvec_cfg,
+        "contentvec_tta2x": contentvec_cfg,
     }
 
     if embedder_model not in embedding_list:
@@ -126,7 +133,11 @@ def load_embedder_model(embedder_model):
             info(f"Downloading the {embedder_model} config.", tag="[INFER]")
             wget.download(url, out=json_file)
 
+    from rvc.lib.catalog import embedder_upsample_factor
+
     model = HubertModelWithFinalProj.from_pretrained(model_path)
+    model.tta2x = embedder_model in ("contentvec_tta2x", "spin_v2_tta2x")
+    model.upsample_factor = embedder_upsample_factor(embedder_model)
 
     do_normalize = False
     try:
@@ -142,7 +153,9 @@ def load_embedder_model(embedder_model):
 #: ``text_enc_hidden_dim``.
 EMBEDDER_FEATURE_DIMS = {
     "contentvec": 768,
+    "contentvec_tta2x": 768,
     "spin_v2": 768,
+    "spin_v2_tta2x": 768,
 }
 
 
@@ -168,16 +181,34 @@ def extract_features(model, source, version, do_normalize=False):
         # into every other clip's statistics.
         source = F.layer_norm(source, source.shape[-1:])
 
-    if version == "v1":
-        outputs = model(
-            input_values=source,
-            output_hidden_states=True,
-            return_dict=True,
-        )
-        return model.final_proj(outputs.hidden_states[9])
+    def _forward(inp):
+        if version == "v1":
+            outputs = model(
+                input_values=inp,
+                output_hidden_states=True,
+                return_dict=True,
+            )
+            return model.final_proj(outputs.hidden_states[9])
 
-    return model(
-        input_values=source,
-        output_hidden_states=False,
-        return_dict=True,
-    ).last_hidden_state
+        return model(
+            input_values=inp,
+            output_hidden_states=False,
+            return_dict=True,
+        ).last_hidden_state
+
+    if getattr(model, "tta2x", False):
+        feats = _forward(source)
+        shifted = F.pad(source, (160, 0))
+        feats2 = _forward(shifted)
+        n = feats2.shape[1] - feats.shape[1]
+        if n > 0:
+            feats = F.pad(feats, (0, 0, 0, n))
+        feats_tta = torch.cat((feats2, feats), dim=2).reshape(
+            feats.shape[0], -1, feats.shape[-1]
+        )
+        feats_tta = feats_tta[:, 1:, :]
+        if n > 0:
+            feats_tta = feats_tta[:, :-n, :]
+        return feats_tta
+
+    return _forward(source)

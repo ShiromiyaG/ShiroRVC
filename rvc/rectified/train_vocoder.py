@@ -1,4 +1,4 @@
-"""Train the mel vocoder of the rectified pipeline, ChouwaGAN, SiFi-GAN, Wavehax, Nagi or Nagi 2, by
+"""Train the mel vocoder of the rectified pipeline, ChouwaGAN, SiFi-GAN, Wavehax, Nagi, Nagi 2, Nagi-STFT, Nagi-STFT-VAE or Nagi-RF, by
 its recipe (``rvc/configs/rectified/<architecture>/<sample rate>.json``,
 copied into the experiment on first use).
 
@@ -34,7 +34,7 @@ from rvc.lib.terminal import (
     success,
     warning,
 )
-from rvc.rectified import chouwagan, nagi, nagi2, sifigan, wavehax
+from rvc.rectified import chouwagan, nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_vae, sifigan, wavehax
 from rvc.rectified.common import (
     RectifiedDataset,
     amp_setup,
@@ -76,7 +76,10 @@ AUX_MAX_SHARE = 0.25
 #: Under a compressed magnitude in ``LockedSpectralLoss``: bounds its slope at silence.
 COMPRESSION_FLOOR = 1e-4
 VOCODER_NAMES = {chouwagan.ARCHITECTURE: "ChouwaGAN", sifigan.ARCHITECTURE: "SiFi-GAN", wavehax.ARCHITECTURE: "Wavehax",
-                 nagi.ARCHITECTURE: "Nagi", nagi2.ARCHITECTURE: "Nagi 2"}
+                 nagi.ARCHITECTURE: "Nagi", nagi2.ARCHITECTURE: "Nagi 2",
+                 nagi_stft.ARCHITECTURE: "Nagi-STFT",
+                 nagi_stft_vae.ARCHITECTURE: "Nagi-STFT-VAE",
+                 nagi_rf.ARCHITECTURE: "Nagi-RF"}
 
 
 def generator_gradient_metrics(net_g):
@@ -84,15 +87,17 @@ def generator_gradient_metrics(net_g):
     whose parameters carry no ``dec.`` prefix: the trunk, and the output
     ``head``, the ``post_filter``, the Wavehax ``synthesis`` and ``ddsp``
     kept apart; SiFi-GAN's ``source`` and ``filter`` networks; Nagi's ``free`` branch."""
-    groups = {"decoder": [], "output": [], "post_filter": [], "synthesis": [], "source": [], "filter": [],
-              "allpass": [], "exciter": [], "ddsp": [], "free": []}
+    groups = {"decoder": [], "encoder": [], "output": [], "post_filter": [], "synthesis": [], "source": [], "filter": [],
+              "allpass": [], "exciter": [], "ddsp": [], "free": [], "refiner": [], "velocity": []}
     for name, parameter in net_g.named_parameters():
         if parameter.requires_grad:
             group = name.partition(".")[0]
             group = {"sn": "source", "fn": "filter", "free": "free"}.get(group.partition("_")[0], group)
             groups[{"head": "output", "post_filter": "post_filter", "synthesis": "synthesis", "source": "source",
                     "filter": "filter", "allpass_head": "allpass", "exciter": "exciter",
-                    "ddsp": "ddsp", "free": "free", "extra_head": "output"}.get(group, "decoder")].append(
+                    "encoder": "encoder",
+                    "ddsp": "ddsp", "free": "free", "refiner": "refiner",
+                    "velocity_net": "velocity", "extra_head": "output"}.get(group, "decoder")].append(
                 parameter
             )
     metrics = {}
@@ -329,7 +334,9 @@ def build_networks(config: dict, device):
             mel_n_fft=int(data["n_fft"]), mel_win_length=int(data["win_length"]), mel_fmin=float(data["mel_fmin"]),
             mel_fmax=float(data["mel_fmax"]), mel_mean=float(data["mel_mean"]), mel_std=float(data["mel_std"]),
         )
-    if recipe_architecture(settings) in (nagi.ARCHITECTURE, nagi2.ARCHITECTURE):
+    if recipe_architecture(settings) in (
+        nagi.ARCHITECTURE, nagi2.ARCHITECTURE, nagi_stft.ARCHITECTURE, nagi_rf.ARCHITECTURE
+    ):
         # The mel its gains start from, kept in the export as the prior's above.
         hparams.update(mel_fmin=float(data["mel_fmin"]), mel_fmax=float(data["mel_fmax"]),
                        mel_mean=float(data["mel_mean"]), mel_std=float(data["mel_std"]))
@@ -347,7 +354,10 @@ def pretrained_state(path: str, sample_rate: int) -> dict:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     rate = checkpoint.get("config", {}).get("data", {}).get("sample_rate")
     if rate is not None and int(rate) != int(sample_rate):
-        raise ValueError(f"{path} renders {rate} Hz audio; this experiment trains at {sample_rate} Hz.")
+        arch = checkpoint.get("architecture")
+        ref_sr = (checkpoint.get("config", {}).get("vocoder", {}).get("model", {}) or {}).get("ref_sample_rate")
+        if arch not in ("nagi_stft", "nagi_stft_vae") or int(ref_sr or rate) < int(sample_rate):
+            raise ValueError(f"{path} renders {rate} Hz audio; this experiment trains at {sample_rate} Hz.")
     return checkpoint["model"]
 
 
@@ -665,8 +675,16 @@ class SpectralLoss:
             settings.get("loss_n_mels", data["n_mels"]), settings.get("loss_fmin", data["mel_fmin"]),
             sample_rate / 2,
         ).to(device)
+        loss_fmin = settings.get("loss_fmin", data["mel_fmin"])
+        self.mel_scales = nn.ModuleList([
+            LogMel(sample_rate, int(n_fft), int(win), int(hop), int(n_mels), loss_fmin, sample_rate / 2).to(device)
+            for n_fft, hop, win, n_mels in settings.get("loss_mel_scales") or ()
+        ])
         self.weight = settings["c_mel"]
-        self.label = f"mel x{self.weight:g}"
+        if self.mel_scales:
+            self.label = f"ms-mel ({len(self.mel_scales)}) x{self.weight:g}"
+        else:
+            self.label = f"mel x{self.weight:g}"
         self.stft = None
         if settings.get("c_stft"):
             self.stft = MultiResolutionSTFTLoss(
@@ -686,7 +704,13 @@ class SpectralLoss:
         return self.mel_error(y, y_hat).mean()
 
     def __call__(self, y, y_hat):
-        loss_mel = self.mel_l1(y, y_hat) * self.weight
+        if self.mel_scales:
+            y_w, y_hat_w = y.squeeze(1), y_hat.squeeze(1)
+            loss_mel = sum(
+                (scale(y_hat_w) - scale(y_w)).abs().mean() for scale in self.mel_scales
+            ) / len(self.mel_scales) * self.weight
+        else:
+            loss_mel = self.mel_l1(y, y_hat) * self.weight
         if self.stft is None:
             return loss_mel
         sc_loss, mag_loss = self.stft(y_hat.squeeze(1), y.squeeze(1))
@@ -959,14 +983,18 @@ def render_preview(net_g, ema, previews, reference, data: dict, device, epoch: i
     audio = reference.audio.to(device)
     extra = {}
     with ema.applied(net_g), torch.no_grad():
-        conditions = measured_conditions(net_g, audio.reshape(1, -1), f0)
-        if getattr(net_g, "ddsp", None) is not None:
-            generated, aux = net_g(mel, f0, *conditions, return_aux=True)
+        if isinstance(net_g, nagi_stft_vae.NagiSTFTVAE):
+            generated, aux = net_g(mel, f0, audio=audio.reshape(1, 1, -1), return_aux=True)
             extra["ddsp"] = aux["ddsp"][0]
         else:
-            generated = net_g(mel, f0, *conditions)
-        if conditions:
-            extra["unmeasured"] = net_g(mel, f0)[0]
+            conditions = measured_conditions(net_g, audio.reshape(1, -1), f0)
+            if getattr(net_g, "ddsp", None) is not None:
+                generated, aux = net_g(mel, f0, *conditions, return_aux=True)
+                extra["ddsp"] = aux["ddsp"][0]
+            else:
+                generated = net_g(mel, f0, *conditions)
+            if conditions:
+                extra["unmeasured"] = net_g(mel, f0)[0]
     previews.log(epoch, step, reference.path, generated, audio, extra_audio=extra)
 
 
@@ -985,7 +1013,10 @@ def evaluate(net_g, ema, holdout, data: dict, spectral_loss, stft_distance, rank
             with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
                 torch.manual_seed(index)
                 f0 = f0.to(device)
-                y_hat = net_g(mel, f0, *measured_conditions(net_g, y, f0)).float()
+                if isinstance(net_g, nagi_stft_vae.NagiSTFTVAE):
+                    y_hat = net_g(mel, f0, audio=y).float()
+                else:
+                    y_hat = net_g(mel, f0, *measured_conditions(net_g, y, f0)).float()
             totals[0] += spectral_loss(y, y_hat) * y.shape[0]
             totals[1] += stft_distance(y_hat, y) * y.shape[0]
             items += y.shape[0]
@@ -1113,7 +1144,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
         # A pretrained G already renders, and its D would drift out of step with it.
         aux_steps = 0
     else:
-        aux_steps = min(aux_steps, int(AUX_MAX_SHARE * int(spec["total_epochs"]) * len(loader)))
+        aux_max_share = float(settings.get("aux_max_share", AUX_MAX_SHARE))
+        aux_steps = min(aux_steps, int(aux_max_share * int(spec["total_epochs"]) * len(loader)))
 
     # As in the RVC trainer, plus "cosine annealing step"; "exp decay step"
     # spreads ``lr_decay`` over the epoch's steps. D's schedule starts when
@@ -1157,7 +1189,11 @@ def train(ranks: Ranks, spec_path: str) -> None:
     stft_distance = MultiScaleSTFTLoss().to(device)
     volume_prob = float(settings.get("volume_aug_prob", 0.0))
 
-    writer = SummaryWriter(os.path.join(out_dir, "eval")) if main_rank else None
+    writer = SummaryWriter(os.path.join(out_dir, "eval"), flush_secs=15, purge_step=step + 1) if main_rank else None
+    if main_rank:
+        writer.flush()
+        if step > 0:
+            info(f"TensorBoard writer initialized; purging logs after step {step}.", tag=TAG)
     previews = RectifiedPreviews(out_dir, config, step, device) if main_rank else None
     reference = dataset.reference() if main_rank else None
     total_epochs = int(spec["total_epochs"])
@@ -1207,6 +1243,17 @@ def train(ranks: Ranks, spec_path: str) -> None:
         sample_rate, data["hop_length"],
         settings.get("sync_loss_bands_hz") or (2000, 4000, 6000, 9000, 12000, 16000),
     ).to(device) if c_sync > 0 else None
+    is_rf = isinstance(net_g, nagi_rf.NagiRF)
+    is_vae = isinstance(net_g, nagi_stft_vae.NagiSTFTVAE)
+    c_kl = float(settings.get("c_kl", 0.001)) if is_vae else 0.0
+    kl_free_bits = float(settings.get("kl_free_bits", 0.0)) if is_vae else 0.0
+    kl_warmup_steps = int(settings.get("kl_warmup_steps", 2000)) if is_vae else 0
+    c_flow = float(settings.get("c_flow", 1.0)) if is_rf else 0.0
+    mean_flow_ratio = float(settings.get("mean_flow_ratio", 0.5)) if is_rf else 0.0
+    mean_flow_alpha_min = float(settings.get("mean_flow_alpha_min", 0.05)) if is_rf else 1.0
+    mean_flow_alpha_share = float(settings.get("mean_flow_alpha_share", 0.5)) if is_rf else 0.0
+    rf_gan_steps = int(settings.get("rf_gan_steps", net_g.sample_steps)) if is_rf else 0
+    c_rf_x1_mel = float(settings.get("c_rf_x1_mel", 1.0)) if is_rf else 0.0
     # Clips trained without the measured contrast, as inference runs.
     contrast_dropout = float(settings.get("contrast_dropout", 0.0))
     # Clips rendered without Nagi's free branch, so the filtered sources stay whole without it.
@@ -1225,6 +1272,17 @@ def train(ranks: Ranks, spec_path: str) -> None:
                  + (f", {hparams.get('upsampler', 'sinc')} upsampling" if isinstance(net_g, sifigan.SiFiGAN) else "")
                  + (f", n_fft {net_g.n_fft}, {hparams.get('channels', 16)} channels"
                     if isinstance(net_g, wavehax.Wavehax) else "")
+                 + (f", n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, {net_g.channels} channels, "
+                    f"pool {net_g.pool}" + (", checkpoint_2d" if net_g.checkpoint_2d else "")
+                    if isinstance(net_g, nagi_stft.NagiSTFT) else "")
+                 + (f", latent {net_g.latent_dim}, n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, "
+                    f"{net_g.channels} channels, pool {net_g.pool}, c_kl {c_kl:g}"
+                    + (", checkpoint_2d" if net_g.checkpoint_2d else "")
+                    if is_vae else "")
+                 + (f", n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, {net_g.channels} channels, "
+                    f"pool {net_g.pool}, {net_g.sample_steps} steps, p={net_g.compression:g}"
+                    + (", checkpoint_2d" if net_g.checkpoint_2d else "")
+                    if is_rf else "")
                  + (f", control hop {net_g.control_hop}, {net_g.pulse_taps}-tap filters"
                     if isinstance(net_g, nagi.Nagi) else "")
                  + ("".join(f", {part}" for part, on in (
@@ -1264,6 +1322,9 @@ def train(ranks: Ranks, spec_path: str) -> None:
                  + (f", source x{c_source:g}" if source_loss is not None else "")
                  + (f", locked pulses x{c_locked:g}" if locked_loss is not None else "")
                  + (f", cycle envelope x{c_sync:g}" if sync_loss is not None else "")),
+                *([("Rectified Flow", f"flow x{c_flow:g}, MeanFlow ratio {mean_flow_ratio:g}, "
+                    f"alpha 1 -> {mean_flow_alpha_min:g} over {100 * mean_flow_alpha_share:g}%, "
+                    f"GAN steps {rf_gan_steps}")] if is_rf else []),
                 *([("Band contrast input", f"measured, dropped on {contrast_dropout:g} of clips")]
                   if net_g.contrast is not None else []),
                 *([("Phase lock", "pulses on the target's fundamental")] if phase_lock else []),
@@ -1362,15 +1423,43 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     conditions = (conditions[0] * keep,)
                 if free_dropout > 0:
                     net_g.free_keep = torch.rand(y.shape[0], 1, device=device) >= free_dropout
+                rf_aux = None
+                vae_diag = None
+                rf_alpha = 1.0
+                if is_rf:
+                    run_progress = min(1.0, step / max(1, total_epochs * len(loader)))
+                    rf_alpha = nagi_rf.mean_flow_alpha(run_progress, mean_flow_alpha_share, mean_flow_alpha_min)
                 with autocast():
-                    if c_ddsp > 0 or c_ddsp_guard > 0:
+                    if is_vae:
+                        y_hat, aux = train_g(g_mel, f0, audio=y, return_aux=True, kl_free_bits=kl_free_bits)
+                        ddsp_audio = aux.get("ddsp")
+                        kl_raw = aux["kl"]
+                        with torch.no_grad():
+                            vae_diag = {
+                                "kl_raw": kl_raw.detach().float(),
+                                "latent_mean_rms": aux["mean"].detach().float().square().mean().sqrt(),
+                                "latent_std": torch.exp(0.5 * aux["logvar"].detach().float()).mean(),
+                            }
+                    elif is_rf:
+                        ddsp_audio = None
+                        kl_raw = None
+                        y_hat, rf_aux = train_g(
+                            g_mel, f0, *conditions,
+                            rf_target=y, rf_aux_only=aux_only,
+                            rf_mean_ratio=mean_flow_ratio, rf_alpha=rf_alpha,
+                            rf_gan_steps=rf_gan_steps,
+                        )
+                    elif c_ddsp > 0 or c_ddsp_guard > 0:
+                        kl_raw = None
                         y_hat, aux = train_g(g_mel, f0, *conditions, return_aux=True)
                         ddsp_audio = aux["ddsp"]
                     elif phase_lock:
                         ddsp_audio = None
+                        kl_raw = None
                         y_hat, pulses = train_g(g_mel, f0, *conditions, target=y, return_harmonic=True)
                     else:
                         ddsp_audio = None
+                        kl_raw = None
                         y_hat = train_g(g_mel, f0, *conditions)
                 if free_dropout > 0:
                     net_g.free_keep = None
@@ -1399,7 +1488,11 @@ def train(ranks: Ranks, spec_path: str) -> None:
                 leaf = y_hat.detach().float().requires_grad_(True)
                 with autocast():
                     loss_mel = spectral_loss(y, leaf)
-                    loss_rec = loss_mel
+                    if is_rf and aux_only:
+                        # Weight 1-step x1_hat spectral loss by t^2 near the data endpoint.
+                        loss_rec = loss_mel * (c_rf_x1_mel * rf_aux["t_weight"].mean())
+                    else:
+                        loss_rec = loss_mel
                     if ddsp_audio is not None and c_ddsp_guard > 0:
                         # One-sided per band: never worse than the DDSP render,
                         # but do not pull the output down where DDSP is worse.
@@ -1437,7 +1530,13 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     gradient = gradient + gradient_d * balance
                 loss_g = (y_hat.float() * gradient).sum()
                 loss_total = loss_rec.detach() + loss_fm + loss_adv * adv_weight
+                if rf_aux is not None:
+                    loss_rf = rf_aux["loss_rf"] * c_flow
+                    loss_g, loss_total = loss_g + loss_rf, loss_total + loss_rf.detach()
                 # The losses on G's other outputs stay in the graph.
+                if kl_raw is not None and c_kl > 0:
+                    loss_kl = kl_raw * (c_kl * ramp(step, kl_warmup_steps))
+                    loss_g, loss_total = loss_g + loss_kl, loss_total + loss_kl.detach()
                 if ddsp_audio is not None:
                     loss_ddsp = spectral_loss.mel_l1(y, ddsp_audio) * c_ddsp
                     loss_g, loss_total = loss_g + loss_ddsp, loss_total + loss_ddsp.detach()
@@ -1489,6 +1588,10 @@ def train(ranks: Ranks, spec_path: str) -> None:
                         losses["loss_harmonic_peak"] = loss_harmonic_peak
                 if adversary.adv_balance > 0:
                     losses["adv_scale"] = balance
+                if kl_raw is not None and c_kl > 0:
+                    losses["loss_kl"] = loss_kl
+                if vae_diag is not None:
+                    losses.update(vae_diag)
                 if ddsp_audio is not None and c_ddsp > 0:
                     losses["loss_ddsp"] = loss_ddsp
                 if ddsp_audio is not None and c_ddsp_guard > 0:
@@ -1503,6 +1606,10 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     losses["loss_source"] = loss_source
                 if locked_loss is not None:
                     losses["loss_locked"] = loss_locked
+                if rf_aux is not None:
+                    losses["loss_rf"] = loss_rf
+                    losses["loss_flow"] = rf_aux["rf_diag"]["loss_flow"]
+                    losses["loss_mean_flow"] = rf_aux["rf_diag"]["loss_mean_flow"]
                 for key, value in losses.items():
                     stats.values[key].append(value.detach().float())
                     epoch_sums[key] += value.detach().float()
@@ -1552,6 +1659,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
                         }
                         if plateau_interval > 0:
                             scalars["learning_rate/plateau_scale"] = plateau.scale
+                        if is_rf:
+                            scalars["diag/mean_flow_alpha"] = rf_alpha
                         if lr_warmup > 0 or adv_warmup > 0:
                             scalars["learning_rate/warmup"] = ramp(step, lr_warmup)
                             scalars["learning_rate/warmup_d"] = ramp(step - aux_steps, lr_warmup)

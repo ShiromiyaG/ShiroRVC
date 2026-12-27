@@ -1,0 +1,131 @@
+{
+    "architecture": "nagi_rf",
+    "sample_rate": 32000,
+    "learning_rate": 0.0002,
+    "betas": [
+        0.8,
+        0.99
+    ],
+    "eps": 1e-08,
+    "weight_decay": 0.0,
+    "lr_scheduler": "cosine annealing step",
+    "lr_decay": 1.0,
+    "lr_final_ratio": 0.1,
+    "warmup_steps": 500,
+    "adv_warmup_steps": 0,
+    "ema_decay": 0.995,
+    "grad_clip": 10.0,
+    "segment_size": 16000,
+    "c_flow": 10.0,
+    "mean_flow_ratio": 0.25,
+    "mean_flow_alpha_min": 0.05,
+    "mean_flow_alpha_share": 0.5,
+    "rf_gan_steps": 2,
+    "c_rf_x1_mel": 0.4,
+    "c_mel": 45.0,
+    "loss_fmin": 50.0,
+    "loss_mel_scales": [
+        [384, 96, 384, 40],
+        [768, 192, 768, 80],
+        [1536, 384, 1536, 128]
+    ],
+    "c_stft": 1.0,
+    "loss_fft_sizes": [
+        384,
+        768,
+        1536
+    ],
+    "loss_hop_sizes": [
+        96,
+        192,
+        384
+    ],
+    "loss_win_lengths": [
+        384,
+        768,
+        1536
+    ],
+    "contrast_dropout": 0.3,
+    "aux_epochs": 10,
+    "aux_max_share": 0.75,
+    "average_heads": false,
+    "san_loss": "bigvsan",
+    "fm_relative": true,
+    "adv_balance": 2.0,
+    "branchwise_discriminator": true,
+    "compile_generator": true,
+    "volume_aug_prob": 0.5,
+    "seed": 1234,
+    "rolling_loss_steps": 50,
+    "preview_interval": 500,
+    "holdout_clips": 0,
+    "eval_interval": 0,
+    "model": {
+        "dim": 256,
+        "intermediate_dim": 768,
+        "num_blocks": 6,
+        "kernel_size": 7,
+        "stft_hop_ratio": 2,
+        "n_fft": 640,
+        "compression": 0.3,
+        "spec_scale": 0.5,
+        "top_margin_hz": 1000.0,
+        "taper_hz": 1000.0,
+        "phase_classes": 32,
+        "scatter_drift": 1.0,
+        "irregular_source": true,
+        "mel_f0": true,
+        "channels": 24,
+        "mult_channels": 2,
+        "velocity_blocks": 8,
+        "velocity_kernel_size": [
+            13,
+            7
+        ],
+        "pool": 2,
+        "hidden_channels": 48,
+        "cond_planes": 2,
+        "time_dim": 128,
+        "time_scale": 1.0,
+        "sample_steps": 2,
+        "checkpoint_2d": false,
+        "contrast_band_edges": [
+            2000,
+            4000,
+            6000,
+            8000,
+            10000,
+            12000
+        ]
+    },
+    "discriminator": {
+        "periods": [
+            2,
+            3,
+            5,
+            7,
+            11
+        ],
+        "mpd_max_channels": 512,
+        "mrd_fft_sizes": [
+            384,
+            768,
+            1536
+        ],
+        "mrd_hop_sizes": [
+            96,
+            192,
+            384
+        ],
+        "mrd_win_lengths": [
+            384,
+            768,
+            1536
+        ],
+        "mrd_compression": 0.3,
+        "mrd_floor": 0.001,
+        "mrd_first_channels": 16,
+        "use_san": true,
+        "d_highpass_hz": 50.0
+    }
+}

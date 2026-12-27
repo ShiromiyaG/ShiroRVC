@@ -41,6 +41,8 @@ MODEL_BUNDLE_VERSION = 3
 RVC_KIND = "rvc"
 RECTIFIED_KIND = "rectified_flow"
 VOCODER_KIND = "rectified_vocoder"
+SOVITS_GAN_KIND = "sovits_gan"
+SOVITS_DIFFUSION_KIND = "sovits_diffusion"
 
 #: The manifest's frame: a zstd skippable frame whose data ends in
 #: ``<json length, u32 LE><magic>``, so it can be found from the end.
@@ -80,9 +82,10 @@ TRAINING_ARTIFACT_DIRS = frozenset(
         "zips",
         "__pycache__",
         ".torchinductor",
-        # Rectified-flow models, which the RVC pipeline cannot load.
+        # Rectified-flow and so-vits-svc models, which the Classic RVC pipeline cannot load.
         "vocoder",
         "flow",
+        "sovits",
     }
 )
 
@@ -374,12 +377,16 @@ _KIND_NAMES = {
     RVC_KIND: "an RVC model",
     RECTIFIED_KIND: "a rectified-flow model",
     VOCODER_KIND: "a rectified vocoder",
+    SOVITS_GAN_KIND: "a so-vits-svc 4.1 GAN model",
+    SOVITS_DIFFUSION_KIND: "a so-vits-svc 4.1 diffusion model",
     "bundle": "a model bundle",
 }
 _KIND_HOMES = {
     RVC_KIND: "Use it in the Classic RVC tab (infer on the command line).",
     RECTIFIED_KIND: "Use it as the flow model in the Rectified tab (rectified_infer on the command line).",
     VOCODER_KIND: "Use it as the vocoder in the Rectified tab.",
+    SOVITS_GAN_KIND: "Use it in the so-vits-svc 4.1 tab (sovits_infer on the command line).",
+    SOVITS_DIFFUSION_KIND: "Use it as the diffusion model in the so-vits-svc 4.1 tab (sovits_infer on the command line).",
 }
 
 
@@ -398,16 +405,32 @@ def _checkpoint_kind(path: str, _mtime_ns: int, _size: int) -> str | None:
         return None
     if not isinstance(state, dict):
         return None
-    if state.get("kind") in (RECTIFIED_KIND, VOCODER_KIND):
+    if state.get("kind") in (RECTIFIED_KIND, VOCODER_KIND, SOVITS_GAN_KIND, SOVITS_DIFFUSION_KIND):
         return state["kind"]
+    model_state = state.get("model")
+    if isinstance(model_state, dict):
+        if "emb_uv.weight" in model_state or "module.emb_uv.weight" in model_state:
+            return SOVITS_GAN_KIND
+        if "unit_embed.weight" in model_state and "f0_embed.weight" in model_state:
+            return SOVITS_DIFFUSION_KIND
     if "weight" in state and "config" in state:
         return RVC_KIND
     return None
 
 
+def _pickle_has_string(data: bytes, value: str) -> bool:
+    encoded = value.encode()
+    # The string as torch.save's pickle writes it (protocol 2), and as protocol 4 would.
+    return (
+        b"X" + struct.pack("<I", len(encoded)) + encoded in data
+        or (len(encoded) < 256 and b"\x8c" + bytes([len(encoded)]) + encoded in data)
+    )
+
+
 def stored_kind(path: str | PathLike[str]) -> str | None:
-    """``RECTIFIED_KIND`` or ``VOCODER_KIND`` when a ``.pth`` is one of those
-    exports, else None (an RVC model, a legacy file, anything unreadable).
+    """``RECTIFIED_KIND``, ``VOCODER_KIND``, ``SOVITS_GAN_KIND`` or
+    ``SOVITS_DIFFUSION_KIND`` when a checkpoint is one of those, else None
+    (an RVC model, a legacy file, anything unreadable).
     Read from the pickle inside the file's zip without unpickling it, a few
     kilobytes, so a listing can tell a folder's files apart without torch."""
     try:
@@ -418,12 +441,15 @@ def stored_kind(path: str | PathLike[str]) -> str | None:
             data = archive.read(name)
     except (OSError, zipfile.BadZipFile):
         return None
-    for kind in (RECTIFIED_KIND, VOCODER_KIND):
-        encoded = kind.encode()
-        # The string as torch.save's pickle writes it, and as protocol 4 would.
-        if (b"X" + struct.pack("<I", len(encoded)) + encoded in data
-                or b"\x8c" + bytes([len(encoded)]) + encoded in data):
+    for kind in (RECTIFIED_KIND, VOCODER_KIND, SOVITS_GAN_KIND, SOVITS_DIFFUSION_KIND):
+        if _pickle_has_string(data, kind):
             return kind
+    # Upstream and earlier so-vits-svc 4.1 checkpoints carry no ``kind`` field;
+    # identify them by parameter names unique to SynthesizerTrn / Unit2Mel.
+    if _pickle_has_string(data, "emb_uv.weight") or _pickle_has_string(data, "module.emb_uv.weight"):
+        return SOVITS_GAN_KIND
+    if _pickle_has_string(data, "unit_embed.weight") and _pickle_has_string(data, "f0_embed.weight"):
+        return SOVITS_DIFFUSION_KIND
     return None
 
 

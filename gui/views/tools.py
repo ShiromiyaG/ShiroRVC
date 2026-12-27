@@ -358,7 +358,11 @@ class ToolsPage(Page):
             "anything already present is skipped."),
             icon="check",
         )
-        self.pre_pretrained = Toggle(_("HiFi-GAN pretrained models"), _("Needed to fine-tune rather than train from scratch."), checked=True)
+        self.pre_pretrained = Toggle(
+            _("Pretrained models (HiFi-GAN, Rectified & so-vits-svc 4.1)"),
+            _("Needed to fine-tune rather than train from scratch (includes so-vits-svc 4.1 G_0, D_0 and Diffusion model_0)."),
+            checked=True,
+        )
         self.pre_models = Toggle(_("Embedders and pitch models"), _("contentvec, RMVPE, FCPE."), checked=True)
         self.pre_exe = Toggle(_("ffmpeg and ffprobe"), "", checked=True)
         card.add(self.pre_pretrained, self.pre_models, self.pre_exe)

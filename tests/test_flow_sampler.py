@@ -57,6 +57,25 @@ def test_guidance_and_mean_flow_sample():
     assert mean.shape == (1, 8, 40) and bool(torch.isfinite(mean).all())
 
 
+def test_mean_flow_midpoint_override():
+    flow, inputs = _flow(mean_flow=True), _inputs()
+    noise = torch.randn(1, flow.channels, 40)
+    cond, voice = flow.encoder(inputs), flow.encoder.voice(inputs.speaker)
+
+    def velocity(x, t):
+        return flow.backbone(x, torch.full((1,), float(t)), cond, inputs.mask, voice, None, None)
+
+    x, times = noise.clone(), time_grid(3, 0.0, "cpu", dense_end=True)
+    for now, after in zip(times, times[1:]):
+        h = after - now
+        x = x + h * velocity(x + 0.5 * h * velocity(x, now), now + 0.5 * h)
+    out = flow.sample(inputs, steps=3, noise=noise, midpoint=True)
+    assert torch.allclose(out, flow._decode(x), atol=1e-6)
+
+    guided = flow.sample(inputs, steps=2, cfg_scale=2.0, midpoint=True)
+    assert guided.shape == (1, 8, 40) and bool(torch.isfinite(guided).all())
+
+
 def test_vocoder_joins_fall_in_quiet_unvoiced_frames():
     converter = RectifiedConverter.__new__(RectifiedConverter)
     converter.vocoder_config = {"data": {"n_mels": 4}}

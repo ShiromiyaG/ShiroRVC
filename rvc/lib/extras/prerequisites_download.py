@@ -53,12 +53,34 @@ def vocoder_pretraineds_list(vocoder=None, sample_rate=None):
             entries.append((remote_folder, files, url))
     return entries
 
-#: The default rectified-flow pretrains (``rvc.lib.catalog.RECTIFIED_FLOW_PRETRAINS``)
-#: that are published, and their vocoder (``RECTIFIED_DEFAULT_VOCODER``);
+#: The default rectified-flow pretrains (``rvc.lib.catalog.RECTIFIED_FLOW_PRETRAINS_BY_VERSION``)
+#: that are published, and their vocoders (including ``RECTIFIED_DEFAULT_VOCODER``);
 #: spin_v2's is picked up once it is here.
 rectified_pretrains_list = [
-    ("rectified_flow_pretrains/", ["pretrain_flow_contentvec.pth"]),
-    ("vocoders/", ["nagi2_44.1k_hop512_128bin_vocoder.pth", "chouwagan_44.1k_hop512_128bin_vocoder.pth", "pc_nsf_hifigan_ft_44.1k_hop512_128bin_vocoder.pth", "nagi_44.1k_hop512_128bin_vocoder.pth"]),
+    (
+        "rectified_flow_pretrains/",
+        [
+            "pretrain_flow_contentvec.pth",
+            "flow_v2_contentvec_pretrain.pth",
+            "flow_v3_contentvec_pretrain.pth",
+        ],
+    ),
+    (
+        "vocoders/",
+        [
+            "nagi_stft_48k_hop480_128bin_vocoder.pth",
+            "nagi2_44.1k_hop512_128bin_vocoder.pth",
+            "chouwagan_44.1k_hop512_128bin_vocoder.pth",
+            "pc_nsf_hifigan_ft_44.1k_hop512_128bin_vocoder.pth",
+            "nagi_44.1k_hop512_128bin_vocoder.pth",
+        ],
+    ),
+]
+
+#: Default so-vits-svc 4.1 GAN (G_0 / D_0), Diffusion (model_0), and Diffusion NSF-HiFiGAN vocoder.
+sovits_pretrains_list = [
+    ("so-vits-svc-4-1/", ["G_0.pth", "D_0.pth", "model_0.pt"]),
+    ("vocoders/", ["pc_nsf_hifigan_44.1k_hop512_128bin_vocoder.pth"]),
 ]
 
 models_list = [
@@ -94,6 +116,7 @@ folder_mapping_list = {
     "formant/": "rvc/models/formant/",
     "vocoders/": "rvc/models/vocoders/",
     "rectified_flow_pretrains/": "rvc/models/pretraineds/rectified/",
+    "so-vits-svc-4-1/": "rvc/models/pretraineds/sovits/",
 }
 
 
@@ -248,6 +271,45 @@ def download_vocoder_pretraineds(vocoder, sample_rate):
     _download(vocoder_pretraineds_list(vocoder, sample_rate), f"Downloading {vocoder} pretrained models")
 
 
+def download_rectified_pretraineds(flow_version=None, embedder=None, include_vocoder=True):
+    """Fetch missing default Rectified Flow pretrain and/or Nagi-STFT vocoder."""
+    from rvc.lib.catalog import (
+        PUBLISHED_RECTIFIED_FLOW_PRETRAINS,
+        RECTIFIED_DEFAULT_VOCODER,
+        flow_pretrain_filename,
+    )
+
+    entries = []
+    if flow_version is not None or embedder is not None:
+        name = flow_pretrain_filename(embedder or "contentvec", flow_version or "v2")
+        if name in PUBLISHED_RECTIFIED_FLOW_PRETRAINS:
+            entries.append(("rectified_flow_pretrains/", [name]))
+    if include_vocoder:
+        entries.append(("vocoders/", [RECTIFIED_DEFAULT_VOCODER]))
+    if entries:
+        _download(entries, "Downloading Rectified pretrained models")
+
+
+def download_sovits_pretraineds(kind=None):
+    """Fetch missing so-vits-svc 4.1 pretrains (``gan``, ``diffusion``, ``vocoder``, or all)."""
+    if kind == "gan":
+        entries = [("so-vits-svc-4-1/", ["G_0.pth", "D_0.pth"])]
+        label = "Downloading so-vits-svc 4.1 GAN pretrained models"
+    elif kind == "diffusion":
+        entries = [
+            ("so-vits-svc-4-1/", ["model_0.pt"]),
+            ("vocoders/", ["pc_nsf_hifigan_44.1k_hop512_128bin_vocoder.pth"]),
+        ]
+        label = "Downloading so-vits-svc 4.1 Diffusion pretrained model and vocoder"
+    elif kind == "vocoder":
+        entries = [("vocoders/", ["pc_nsf_hifigan_44.1k_hop512_128bin_vocoder.pth"])]
+        label = "Downloading so-vits-svc 4.1 Diffusion vocoder"
+    else:
+        entries = sovits_pretrains_list
+        label = "Downloading so-vits-svc 4.1 pretrained models"
+    _download(entries, label)
+
+
 def prequisites_download_pipeline(
     pretraineds_hifigan,
     models,
@@ -260,6 +322,9 @@ def prequisites_download_pipeline(
         entries += executables_list
     if pretraineds_hifigan:
         entries += (
-            pretraineds_hifigan_list + vocoder_pretraineds_list() + rectified_pretrains_list
+            pretraineds_hifigan_list
+            + vocoder_pretraineds_list()
+            + rectified_pretrains_list
+            + sovits_pretrains_list
         )
     _download(entries, "Downloading all files")

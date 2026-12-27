@@ -245,6 +245,12 @@ def rectified_inference_tab():
                     value=1.0,
                     interactive=True,
                 )
+            midpoint = gr.Checkbox(
+                label=_("Force Midpoint ODE"),
+                info=_("Run 2-pass midpoint ODE integration with the dense-end grid even on mean-flow models."),
+                value=False,
+                interactive=True,
+            )
 
         with gr.Tab(_("Index")):
             with gr.Row():
@@ -303,7 +309,7 @@ def rectified_inference_tab():
                     label=_("Embedder Model"),
                     info=_("Model used for the content features. Set to the one the flow was trained with when it records it."),
                     choices=EMBEDDER_MODELS,
-                    value=initial["embedder"] or "contentvec",
+                    value=initial["embedder"] or "contentvec_tta2x",
                     interactive=True,
                 )
             with gr.Row():
@@ -405,7 +411,7 @@ def rectified_inference_tab():
 
     def convert(
         audio, output_path, flow_model, vocoder_model, sid, pitch, f0_method,
-        steps, cfg_scale, autotune, autotune_strength, seed, export_format,
+        steps, cfg_scale, midpoint, autotune, autotune_strength, seed, export_format,
         index_path, index_rate, index_k, index_power, index_continuity, protect,
         formant_shift, split_audio, silence_gate_db,
         f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
@@ -436,6 +442,7 @@ def rectified_inference_tab():
             f0_method=f0_method,
             steps=steps,
             cfg_scale=cfg_scale,
+            midpoint=midpoint,
             f0_autotune=autotune,
             f0_autotune_strength=autotune_strength,
             seed=seed,
@@ -514,7 +521,7 @@ def rectified_inference_tab():
         fn=convert,
         inputs=[
             audio, output_path, flow_model, vocoder_model, sid, pitch, f0_method,
-            steps, cfg_scale, autotune, autotune_strength, seed, export_format,
+            steps, cfg_scale, midpoint, autotune, autotune_strength, seed, export_format,
             index_file, index_rate, index_k, index_power, index_continuity, protect,
             formant_shift, split_audio, silence_gate_db,
             f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
@@ -781,7 +788,12 @@ def _preprocess_tab(model_name, cpu_threads):
 def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
     """The extraction step. ``allow_no_embedder`` offers extracting the pitch
     alone, which is all the vocoder reads."""
-    embedders = [("contentvec", "contentvec"), ("spin_v2", "spin_v2")]
+    embedders = [
+        ("contentvec", "contentvec"),
+        ("contentvec_tta2x", "contentvec_tta2x"),
+        ("spin_v2", "spin_v2"),
+        ("spin_v2_tta2x", "spin_v2_tta2x"),
+    ]
     embedder_info = _("Content features the flow model is conditioned on.")
     if allow_no_embedder:
         embedders.append((_("None"), catalog.NO_EMBEDDER))
@@ -793,7 +805,7 @@ def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
             f0_method = gr.Radio(
                 label=_("Pitch extraction algorithm"),
                 info=_(PITCH_EXTRACTION_INFO),
-                choices=["crepe", "crepe-tiny", "rmvpe", "fcpe"],
+                choices=F0_METHODS,
                 value="rmvpe",
                 interactive=True,
             )
@@ -801,7 +813,7 @@ def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
                 label=_("Embedder Model"),
                 info=embedder_info,
                 choices=embedders,
-                value="contentvec",
+                value="contentvec_tta2x",
                 interactive=True,
             )
         include_mutes = gr.Slider(
@@ -850,9 +862,9 @@ def rectified_training_tab():
             with gr.Column(min_width=0):
                 flow_pretrained = gr.Checkbox(
                     label=_("Pretrained"),
-                    info=_("Fine-tune the default pretrained flow for the embedder the experiment "
-                           "was extracted with: pretrain_flow_contentvec_cc_by_nc_sa.pth or pretrain_flow_spin_v2.pth "
-                           "in rvc/models/pretraineds/rectified."),
+                    info=_("Fine-tune the default pretrained flow for the chosen flow version and embedder "
+                           "(flow_v3_contentvec_pretrain.pth for v3, flow_v2_contentvec_pretrain.pth for v2, "
+                           "pretrain_flow_contentvec.pth for v1, auto-downloaded into rvc/models/pretraineds/rectified if missing)."),
                     value=True,
                     interactive=True,
                 )
@@ -942,6 +954,13 @@ def rectified_training_tab():
             value=True,
             interactive=True,
         )
+        flow_version = gr.Radio(
+            label=_("Flow version"),
+            info=_("v1 keeps legacy pretrain compatibility. v2 (default) enables dynamic timbre prototypes, frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss. v3 adds all 4 style-cloning pillars (phonation predictor, F0 style refiner, in-context reference mel + KV refiner, noisy bottleneck + duration predictor) paired with Nagi-STFT by default (nagi_stft_vae remains optional)."),
+            choices=["v1", "v2", "v3"],
+            value="v2",
+            interactive=True,
+        )
 
         gr.Markdown(f"#### {_('Checkpoints')}")
         with gr.Row():
@@ -949,19 +968,22 @@ def rectified_training_tab():
 
         def start_flow(name, epochs, save, batch, gpu_ids, pretrained, custom,
                        flow_path, vocoder_path, checkpoints, fresh, compile_backbone, compile_mode,
-                       feature_cache, mean_flow):
+                       feature_cache, mean_flow, flow_version):
             if catalog.experiment_embedder(name) == catalog.NO_EMBEDDER:
                 return _("{name} was extracted without an embedder, for the vocoder alone. "
                          "Extract it again with contentvec or spin_v2 to train a flow.").format(name=name)
             if pretrained and not custom:
                 # The pretrain has to match the features the experiment was extracted with.
                 embedder = catalog.experiment_embedder(name)
-                flow_path = catalog.default_flow_pretrain(embedder)
+                expected_file = catalog.flow_pretrain_filename(embedder, flow_version)
+                flow_path = catalog.default_flow_pretrain(embedder, flow_version=flow_version)
+                if not flow_path and expected_file in catalog.PUBLISHED_RECTIFIED_FLOW_PRETRAINS:
+                    flow_path = "auto"
                 if not flow_path:
                     return _("No pretrained flow for {embedder} ({file}) in "
                              "rvc/models/pretraineds/rectified. Add it, pick a custom "
                              "pretrain, or turn off Pretrained.").format(
-                        embedder=embedder, file=catalog.RECTIFIED_FLOW_PRETRAINS.get(embedder, "?"))
+                        embedder=embedder, file=expected_file or "?")
             elif not pretrained:
                 flow_path = None
             elif not flow_path:
@@ -972,7 +994,7 @@ def rectified_training_tab():
                 save_every=save,
                 batch_size=batch,
                 gpu=gpu_ids,
-                pretrained_flow=catalog.relative(flow_path) if flow_path else "",
+                pretrained_flow="auto" if flow_path == "auto" else (catalog.relative(flow_path) if flow_path else ""),
                 vocoder=catalog.relative(vocoder_path) if vocoder_path else "",
                 checkpoints=checkpoints,
                 fresh=fresh,
@@ -981,13 +1003,14 @@ def rectified_training_tab():
                 torch_compile_mode=compile_mode,
                 feature_cache=feature_cache,
                 mean_flow=mean_flow,
+                flow_version=flow_version,
             )
 
         _start_stop(
             start_flow,
             [model_name, flow_epochs, flow_save, flow_batch, gpu, flow_pretrained,
              flow_custom, custom_flow, custom_vocoder, flow_checkpoints,
-             flow_fresh, flow_compile, flow_compile_mode, flow_cache, flow_mean],
+             flow_fresh, flow_compile, flow_compile_mode, flow_cache, flow_mean, flow_version],
         )
 
     with gr.Tab(f"4. {_('Index')}"):

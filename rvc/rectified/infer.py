@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from scipy import signal
 
 from rvc.lib.algorithm.commons import upsample_content
+from rvc.lib.catalog import embedder_hop_16k, embedder_upsample_factor
 from rvc.lib.algorithm.energy import frame_energy
 from rvc.lib.algorithm.loudness import integrated_loudness, limit_peaks, loudness_gain
 from rvc.lib.extras.split_audio import merge_audio, process_audio
@@ -114,6 +115,7 @@ class SamplingOptions:
 
     steps: int = 8
     cfg_scale: float = 1.0
+    midpoint: bool = False
 
     def describe(self) -> str:
         return f"{self.steps} midpoint steps"
@@ -257,21 +259,58 @@ class RectifiedConverter:
         if self.embedder_normalize:
             # Over the whole input, as a single pass would.
             source = F.layer_norm(source, source.shape[-1:])
-        frames = (source.shape[-1] - EMBEDDER_FIELD) // EMBEDDER_STRIDE + 1
-        context = max(0, int(round(context_seconds * EMBEDDER_RATE)))
+        stride = embedder_hop_16k(self.embedder_name)
+        rate = INPUT_RATE // stride
+        chunk = EMBEDDER_CHUNK * (EMBEDDER_STRIDE // stride)
+        frames = (source.shape[-1] - EMBEDDER_FIELD) // stride + 1
+        context = max(0, int(round(context_seconds * rate)))
         parts = []
-        for start in range(0, frames, EMBEDDER_CHUNK):
-            stop = min(frames, start + EMBEDDER_CHUNK)
+        for start in range(0, frames, chunk):
+            stop = min(frames, start + chunk)
             left = max(0, start - context)
             right = min(frames, stop + context)
-            window = source[:, left * EMBEDDER_STRIDE : (right - 1) * EMBEDDER_STRIDE + EMBEDDER_FIELD]
+            window = source[:, left * stride : (right - 1) * stride + EMBEDDER_FIELD]
             part = extract_features(self.embedder, window, "v2", do_normalize=False).float()
             parts.append(part[:, start - left : stop - left])
         return torch.cat(parts, 1)
 
     @torch.no_grad()
+    def _extract_ref_mel(self, ref_audio_path: str, data: dict, max_seconds: float = 8.0):
+        """Extract normalized reference mel or VAE latent [1, C, T_ref] and mask for v3 prompting."""
+        from rvc.rectified.mel import LogMel, normalize_mel
+
+        rate = int(data["sample_rate"])
+        ref = load_audio_infer(ref_audio_path, rate)
+        max_samples = int(max_seconds * rate)
+        if ref.shape[0] > max_samples:
+            ref = ref[:max_samples]
+        ref_t = torch.from_numpy(ref).view(1, -1).to(self.device)
+        if self.flow.is_latent:
+            ref_mel = self.vocoder.encode(ref_t)
+            ch = self.flow.channels
+            if self.flow.mel_shift is not None and self.flow.mel_scale is not None:
+                ref_mel = (ref_mel - self.flow.mel_shift[:ch]) / self.flow.mel_scale[:ch]
+            ref_mask = torch.ones((1, 1, ref_mel.shape[-1]), device=self.device, dtype=ref_mel.dtype)
+            return ref_mel, ref_mask
+        mel_fn = LogMel(
+            sample_rate=rate,
+            n_fft=int(data["n_fft"]),
+            win_length=int(data["win_length"]),
+            hop_length=int(data["hop_length"]),
+            n_mels=int(data["n_mels"]),
+            fmin=float(data["mel_fmin"]),
+            fmax=float(data["mel_fmax"]),
+        ).to(self.device)
+        ref_mel = normalize_mel(mel_fn(ref_t), data)[:, : int(data["n_mels"]), :]
+        if self.flow.mel_shift is not None and self.flow.mel_scale is not None:
+            n_mels = int(data["n_mels"])
+            ref_mel = (ref_mel - self.flow.mel_shift[:n_mels]) / self.flow.mel_scale[:n_mels]
+        ref_mask = torch.ones((1, 1, ref_mel.shape[-1]), device=self.device, dtype=ref_mel.dtype)
+        return ref_mel, ref_mask
+
+    @torch.no_grad()
     def _inputs(self, audio, full, sid, pitch: PitchOptions, index: IndexOptions, retriever, content_context,
-                formant_shift, tension_strength, breathiness_strength) -> Conditioning:
+                formant_shift, tension_strength, breathiness_strength, ref_mel=None, ref_mask=None) -> Conditioning:
         """The flow's inputs for ``audio``, a NumPy array at ``INPUT_RATE``, at
         the mel frame rate. ``full`` is the same input at the mel's sample
         rate: training measures the loudness, breathiness and tension there,
@@ -288,8 +327,9 @@ class RectifiedConverter:
 
             config = RetrievalConfig.build(k=index.k, power=index.power, continuity=index.continuity)
             content = retriever.retrieve(content, float(index.rate), config)
-        content = upsample_content(content, data["content_interpolation"])
-        original = upsample_content(original, data["content_interpolation"])
+        upsample_factor = embedder_upsample_factor(self.embedder_name)
+        content = upsample_content(content, data["content_interpolation"], factor=upsample_factor)
+        original = upsample_content(original, data["content_interpolation"], factor=upsample_factor)
         frames = min(audio.shape[0] // INPUT_HOP, content.shape[1])
         content, original = content[:, :frames], original[:, :frames]
 
@@ -332,6 +372,8 @@ class RectifiedConverter:
             breathiness=curve_to_mel_rate(breathiness, frames, rate, hop),
             key_shift=torch.full((1,), float(formant_shift), device=self.device),
             tension=None if strain is None else curve_to_mel_rate(strain, frames, rate, hop),
+            ref_mel=ref_mel,
+            ref_mask=ref_mask,
         )
 
     @torch.no_grad()
@@ -348,21 +390,24 @@ class RectifiedConverter:
             start = 0
             while start < frames:
                 stop = self._flow_pass(
-                    inputs, options.steps, cfg_scale, noise, mel, weight, start, lambda: progress.advance(task)
+                    inputs, options.steps, cfg_scale, noise, mel, weight, start,
+                    lambda: progress.advance(task), midpoint=options.midpoint,
                 )
                 if stop == frames:
                     break
                 start = stop - FLOW_OVERLAP
         return mel / weight.clamp_min(1e-4)
 
-    def _flow_pass(self, inputs: Conditioning, steps, cfg_scale, noise, mel, weight, start, callback):
+    def _flow_pass(
+        self, inputs: Conditioning, steps, cfg_scale, noise, mel, weight, start, callback, midpoint: bool = False
+    ):
         """One flow pass from ``start``, added into ``mel`` and ``weight`` with
         its crossfade ramps; returns where it stopped."""
         frames = inputs.content.shape[1]
         stop = min(frames, start + FLOW_CHUNK)
         part = self.flow.sample(
             inputs.crop(start, stop), steps=steps, cfg_scale=cfg_scale, noise=noise[..., start:stop],
-            callback=callback,
+            callback=callback, midpoint=midpoint,
         )
         ramp = torch.ones(stop - start, device=self.device)
         fade = min(FLOW_OVERLAP, stop - start)
@@ -407,8 +452,11 @@ class RectifiedConverter:
         join at the quietest of the ``VOCODER_JOIN_SEARCH`` frames before
         where it would fall, an unvoiced one when there is one."""
         frames = mel.shape[-1]
-        bins = int(self.vocoder_config["data"]["n_mels"])
-        loudness = mel[0, :bins].float().exp().mean(0)
+        if self.flow.is_latent:
+            loudness = mel[0].float().square().mean(0)
+        else:
+            bins = int(self.vocoder_config["data"]["n_mels"])
+            loudness = mel[0, :bins].float().exp().mean(0)
         # Above every unvoiced frame's: a voiced frame is chosen only when no unvoiced one is near.
         loudness = loudness + (f0[0] > 0).float() * (loudness.max() + 1.0)
         bounds = [0]
@@ -460,6 +508,10 @@ class RectifiedConverter:
         min_loudness: float = -18.0,
         peak_limiter: bool = False,
         embedder_model: str = "",
+        ref_audio_path: str = "",
+        phonation_style: float = 0.0,
+        f0_style: float = 0.0,
+        duration_style: float = 0.0,
     ):
         """Convert one file; returns the path written, or None on failure.
 
@@ -500,9 +552,31 @@ class RectifiedConverter:
             flow_data = self.flow_meta["config"]["data"]
             self._load_vocoder(vocoder_path, flow_data)
             self._load_embedder(embedder_model or self.flow_meta.get("embedder_model", "contentvec"))
-            mismatch = mel_mismatch(flow_data, self.vocoder_config["data"])
-            if mismatch:
-                raise ValueError(f"The flow and vocoder models disagree on {mismatch}.")
+            vocoder_is_vae = bool(getattr(self.vocoder, "is_vae", False))
+            if self.flow.is_latent:
+                if not vocoder_is_vae:
+                    raise ValueError(
+                        "This latent flow model requires a VAE vocoder (e.g. nagi_stft_vae)."
+                    )
+                if int(self.vocoder.latent_dim) != int(self.flow.latent_dim):
+                    raise ValueError(
+                        f"Latent dimension mismatch: flow expects {self.flow.latent_dim}, "
+                        f"vocoder provides {self.vocoder.latent_dim}."
+                    )
+                for key in ("sample_rate", "hop_length"):
+                    if int(flow_data[key]) != int(self.vocoder_config["data"][key]):
+                        raise ValueError(
+                            f"The flow and vocoder models disagree on {key} "
+                            f"({flow_data[key]} vs {self.vocoder_config['data'][key]})."
+                        )
+            else:
+                if vocoder_is_vae:
+                    raise ValueError(
+                        "A mel-based flow model cannot be rendered with a VAE vocoder (nagi_stft_vae)."
+                    )
+                mismatch = mel_mismatch(flow_data, self.vocoder_config["data"])
+                if mismatch:
+                    raise ValueError(f"The flow and vocoder models disagree on {mismatch}.")
             if not 0 <= int(sid) < int(self.flow_meta["speaker_count"]):
                 raise ValueError(f"Speaker {sid} is not in this model.")
             seed = int(seed) or random.randint(1, 2**31 - 1)
@@ -550,6 +624,9 @@ class RectifiedConverter:
             # Only the boost is undone; a hot input stays attenuated.
             restore = 1.0 / max(gain, 1.0)
             retriever = self._load_retriever(index_path) if index.rate > 0 else None
+            ref_mel = ref_mask = None
+            if ref_audio_path and os.path.exists(ref_audio_path) and self.flow.backbone.supports_ref:
+                ref_mel, ref_mask = self._extract_ref_mel(ref_audio_path, flow_data)
             from rvc.infer.pipeline import AudioProcessor
 
             def convert_segment(audio, full):
@@ -558,6 +635,13 @@ class RectifiedConverter:
                 inputs = self._inputs(
                     audio, full, int(sid), pitch, index, retriever, content_context,
                     formant_shift, tension_strength, breathiness_strength,
+                    ref_mel=ref_mel, ref_mask=ref_mask,
+                )
+                inputs = self.flow.prepare_styled_inputs(
+                    inputs,
+                    phonation_style=phonation_style,
+                    f0_style=f0_style,
+                    duration_style=duration_style,
                 )
                 mel = self._sample_mel(inputs, sampling)
                 # The vocoder takes the normalised mel the flow produces.

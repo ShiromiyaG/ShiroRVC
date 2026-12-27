@@ -77,15 +77,28 @@ class MuonAdamW(torch.optim.Optimizer):
     its update RMS matches AdamW's at the same ``lr``; the others get AdamW."""
 
     def __init__(self, model, lr, muon_weight_decay=0.1, adamw_weight_decay=0.0,
-                 momentum=0.95, betas=(0.9, 0.98), eps=1e-8):
+                 momentum=0.95, betas=(0.9, 0.98), eps=1e-8, param_lr_scales=None):
         chosen = muon_parameters(model)
         params = [p for p in model.parameters() if p.requires_grad]
-        groups = [
-            dict(params=[p for p in params if id(p) in chosen], muon=True,
-                 weight_decay=muon_weight_decay),
-            dict(params=[p for p in params if id(p) not in chosen], muon=False,
-                 weight_decay=adamw_weight_decay),
-        ]
+        scales = param_lr_scales or {}
+        if scales:
+            by_bucket = {}
+            for p in params:
+                key = (id(p) in chosen, float(scales.get(id(p), 1.0)))
+                by_bucket.setdefault(key, []).append(p)
+            groups = [
+                dict(params=members, muon=is_muon,
+                     weight_decay=muon_weight_decay if is_muon else adamw_weight_decay,
+                     lr_scale=scale)
+                for (is_muon, scale), members in by_bucket.items()
+            ]
+        else:
+            groups = [
+                dict(params=[p for p in params if id(p) in chosen], muon=True,
+                     weight_decay=muon_weight_decay, lr_scale=1.0),
+                dict(params=[p for p in params if id(p) not in chosen], muon=False,
+                     weight_decay=adamw_weight_decay, lr_scale=1.0),
+            ]
         super().__init__(groups, dict(lr=lr, momentum=momentum, betas=betas, eps=eps))
 
     @torch.no_grad()

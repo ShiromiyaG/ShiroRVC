@@ -17,7 +17,7 @@ from rvc.lib.terminal import (
 
 install_rich_print()
 
-from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE
+from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE, SwiftF0, HybridF0
 from rvc.lib.utils import extract_features
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.algorithm.energy import frame_energy
@@ -338,6 +338,14 @@ class Pipeline:
             model = FCPE(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.window
             )
+        elif f0_method == "swiftf0":
+            model = SwiftF0(
+                device=self.device, sample_rate=self.sample_rate, hop_size=self.window
+            )
+        elif f0_method == "hybrid":
+            model = HybridF0(
+                device=self.device, sample_rate=self.sample_rate, hop_size=self.window
+            )
         else:
             raise ValueError(f"Unknown f0 method: {f0_method}")
 
@@ -370,6 +378,10 @@ class Pipeline:
             f0 = model.get_f0(x, filter_radius=0.03)
         elif f0_method == "fcpe":
             f0 = model.get_f0(x, p_len, filter_radius=0.006, test_time_augmentation=True)
+        elif f0_method == "swiftf0":
+            f0 = model.get_f0(x, self.f0_min, self.f0_max, p_len)
+        elif f0_method == "hybrid":
+            f0 = model.get_f0(x, self.f0_min, self.f0_max, p_len, filter_radius=0.03)
         if f0_autotune is True:
             f0 = self.autotune.autotune_f0(f0, f0_autotune_strength)
         else:
@@ -430,12 +442,13 @@ class Pipeline:
                 feats = retriever.retrieve(feats, index_rate, retrieval_config)
 
             interpolation = getattr(net_g, "content_interpolation", "nearest")
-            feats = upsample_content(feats, interpolation)
+            upsample_factor = getattr(model, "upsample_factor", 2)
+            feats = upsample_content(feats, interpolation, factor=upsample_factor)
 
             p_len = min(audio0.shape[0] // self.window, feats.shape[1])
 
             if pitch_guidance:
-                feats0 = upsample_content(feats0, interpolation)
+                feats0 = upsample_content(feats0, interpolation, factor=upsample_factor)
                 pitch, pitchf = pitch[:, :p_len], pitchf[:, :p_len]
                 if protect < 0.5:
                     pitchff = pitchf.clone()

@@ -640,6 +640,11 @@ def kl_loss(z_p, logs_q, m_p, logs_p, z_mask, return_terms: bool = False):
     -- a square and an ``exp`` over ``(batch, channels, frames)`` -- every
     step, for a number that is only read once per logging interval.
     """
+    if not return_terms:
+        from rvc.lib.algorithm import vits_triton
+
+        if vits_triton.can_use_triton(z_p, logs_q, m_p, logs_p, z_mask):
+            return vits_triton.kl_loss_fused(z_p, logs_q, m_p, logs_p, z_mask)
     # FP32 whatever autocast produced: the terms nearly cancel.
     z_p, logs_q, m_p, logs_p = (t.float() for t in (z_p, logs_q, m_p, logs_p))
     kl = logs_p - logs_q - 0.5 + 0.5 * ((z_p - m_p) ** 2) * torch.exp(-2 * logs_p)

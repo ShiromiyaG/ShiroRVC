@@ -138,7 +138,7 @@ class VoiceConverter:
         f0_autotune: bool = False,
         f0_autotune_strength: float = 1,
         filter_radius: float = 3.0,
-        embedder_model: str = "contentvec",
+        embedder_model: str = "contentvec_tta2x",
         clean_audio: bool = False,
         clean_strength: float = 0.5,
         export_format: str = "WAV",

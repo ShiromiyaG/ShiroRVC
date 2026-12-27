@@ -398,6 +398,18 @@ class RMVPE0Predictor:
             f0 = self.decode(hidden.squeeze(0), thred=thred)
         return f0.cpu().numpy()
 
+    def infer_from_audio_with_conf(self, audio, thred=0.03):
+        if not torch.is_tensor(audio):
+            audio = torch.from_numpy(audio)
+        audio = audio.float().to(self.device).unsqueeze(0)
+        mel = self.mel_extractor(audio, center=True)
+        hidden = self.mel2hidden(mel)
+        with torch.no_grad():
+            h = hidden.squeeze(0)
+            f0 = self.decode(h, thred=thred)
+            conf = h.amax(dim=-1)
+        return f0.cpu().numpy(), conf.cpu().numpy()
+
     def infer_from_audio_batch(self, audios, thred=0.03):
         """F0 for several clips of *identical* length, in one pass.
 

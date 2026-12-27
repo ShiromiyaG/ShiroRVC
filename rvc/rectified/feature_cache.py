@@ -13,9 +13,10 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Sampler
 
+from rvc.lib.catalog import embedder_upsample_factor
 from rvc.lib.paths import LOGS_DIR
 from rvc.lib.terminal import info, progress_task
-from rvc.rectified.common import FlowItem, RectifiedDataset, to_mel_rate
+from rvc.rectified.common import FlowItem, RectifiedDataset, embedder_of, to_mel_rate
 
 TAG = "[CACHE]"
 CACHE_VERSION = 1
@@ -64,13 +65,18 @@ def cache_folder(name: str, config: dict, entries, seed: int) -> str:
     """Where the cache of these ``entries`` under this ``config`` lives; any
     change to what the features depend on gives another folder."""
     settings = config["flow"]
+    content_upsample = embedder_upsample_factor(embedder_of(name))
     recipe = {
         "version": CACHE_VERSION,
         "data": config["data"],
         "tension": bool(settings["model"].get("tension", False)),
         # Only when set, so caches from before it keep their folder.
+        **({"content_upsample": content_upsample} if content_upsample != 2 else {}),
         **({"contrast": settings["model"]["contrast_band_edges"]}
            if settings["model"].get("contrast_band_edges") else {}),
+        **({"latent_dim": int(settings["model"]["latent_dim"]),
+            "latent_vocoder": settings["model"].get("latent_vocoder", "")}
+           if int(settings["model"].get("latent_dim", 0)) > 0 else {}),
         "augmentation": [settings.get(key) for key in (
             "key_shift_range", "key_shift_scale", "time_stretch_range", "time_stretch_scale")],
         "seed": seed,
@@ -121,7 +127,7 @@ class _Writer(Dataset):
         return written
 
 
-def build_cache(name: str, config: dict, entries, workers: int) -> None:
+def build_cache(name: str, config: dict, entries, workers: int, latent_vocoder=None) -> None:
     """Compute and write what is missing of the cache for ``entries``. An
     interrupted build continues from the items already written."""
     settings = config["flow"]
@@ -137,7 +143,63 @@ def build_cache(name: str, config: dict, entries, workers: int) -> None:
     os.makedirs(folder, exist_ok=True)
     info(f"Writing the features of {len(plan)} items ({len(entries)} clips and their augmented "
          f"copies) to {folder}; this is done once.", tag=TAG)
-    dataset = RectifiedDataset(entries, config, "flow", 0, augment=False)
+    dataset = RectifiedDataset(
+        entries, config, "flow", 0, augment=False,
+        content_upsample=embedder_upsample_factor(embedder_of(name)),
+    )
+    if latent_vocoder is not None:
+        device = next(latent_vocoder.parameters()).device
+        frames = [0] * len(plan)
+        with progress_task(len(plan), "Latent cache") as (progress, task), torch.no_grad():
+            for clip in sorted(by_clip):
+                source = dataset.source(clip)
+                audio_base = source[0]
+                for number, key_shift, speed in by_clip[clip]:
+                    path = item_path(folder, number)
+                    if os.path.exists(path):
+                        with np.load(path) as saved:
+                            frames[number] = int(saved["f0"].shape[0])
+                        progress.update(task, advance=1)
+                        continue
+                    if key_shift != 0.0:
+                        import torchaudio
+
+                        factor = 2.0 ** (float(key_shift) / 12.0)
+                        hop = int(round(dataset.hop * factor))
+                        item = dataset.features(*source, key_shift, hop)
+                        target_frames = item.mel.shape[-1]
+                        target_samples = target_frames * dataset.hop
+                        src_rate = int(round(dataset.sample_rate * factor))
+                        audio_aug = torchaudio.functional.resample(
+                            audio_base[: target_frames * hop].float().unsqueeze(0),
+                            orig_freq=src_rate,
+                            new_freq=dataset.sample_rate,
+                        ).squeeze(0)
+                        if audio_aug.shape[-1] < target_samples:
+                            audio_aug = torch.nn.functional.pad(audio_aug, (0, target_samples - audio_aug.shape[-1]))
+                        audio_aug = audio_aug[:target_samples]
+                    else:
+                        hop = dataset.hop
+                        item = dataset.features(*source, 0.0, hop)
+                        target_frames = item.mel.shape[-1]
+                        audio_aug = audio_base[: target_frames * hop]
+                    z = latent_vocoder.encode(audio_aug.to(device).unsqueeze(0))[0, :, :target_frames].cpu()
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path + ".tmp", "wb") as handle:
+                        np.savez(
+                            handle,
+                            mel=z.numpy().astype(np.float16),
+                            **{curve: getattr(item, curve).numpy() for curve in CURVES},
+                        )
+                    os.replace(path + ".tmp", path)
+                    frames[number] = target_frames
+                    progress.update(task, advance=1)
+        items = [[clip, frames[number], key_shift, hop_speed(dataset.hop, speed)]
+                 for number, (clip, key_shift, speed) in enumerate(plan)]
+        with open(index_path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump({"items": items}, handle)
+        os.replace(index_path + ".tmp", index_path)
+        return
     loader = DataLoader(
         _Writer(dataset, by_clip, folder), batch_size=None, num_workers=workers,
     )

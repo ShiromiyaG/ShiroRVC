@@ -6,6 +6,7 @@ import math
 from torch import nn
 import torch.nn.functional as F
 
+from rvc.lib.algorithm import vits_triton
 from rvc.lib.algorithm.attentions import MultiHeadAttention, FFN
 
 class LayerNorm(nn.Module):
@@ -18,9 +19,7 @@ class LayerNorm(nn.Module):
         self.beta = nn.Parameter(torch.zeros(channels))
 
     def forward(self, x):
-        x = x.transpose(1, -1)
-        x = F.layer_norm(x, (self.channels,), self.gamma, self.beta, self.eps)
-        return x.transpose(1, -1)
+        return vits_triton.channel_layernorm(x, self.gamma, self.beta, self.eps)
 
 
 class TransformerEncoder(nn.Module):

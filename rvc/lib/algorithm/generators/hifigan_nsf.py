@@ -134,7 +134,19 @@ class SourceModuleHnNSF(torch.nn.Module):
         self.l_tanh = torch.nn.Tanh()
 
     def forward(self, x: torch.Tensor, upsample_factor: int = 1):
-        sine_wavs, uv, _ = self.l_sin_gen(x, upsample_factor)
+        from rvc.lib.algorithm import vits_triton
+
+        if self.l_sin_gen.waveform_dim == 1 and vits_triton.can_use_triton(x):
+            sine_wavs = vits_triton.sine_gen_fused(
+                x,
+                upsample_factor,
+                self.l_sin_gen.sampling_rate,
+                self.sine_amp,
+                self.noise_std,
+                self.l_sin_gen.voiced_threshold,
+            )
+        else:
+            sine_wavs, _, _ = self.l_sin_gen(x, upsample_factor)
         sine_wavs = sine_wavs.to(dtype=self.l_linear.weight.dtype)
         sine_merge = self.l_tanh(self.l_linear(sine_wavs))
         return sine_merge, None, None
@@ -241,40 +253,33 @@ class HiFiGANNSFGenerator(torch.nn.Module):
         if g is not None:
             x = x + self.cond(g)
 
+        from rvc.lib.algorithm import vits_triton
+
+        x = torch.nn.functional.leaky_relu(x, self.lrelu_slope)
         for i, (ups, noise_convs) in enumerate(zip(self.ups, self.noise_convs)):
-            # Slice the stage's blocks out once.  This used to walk all
-            # ``num_upsamples * num_kernels`` blocks per stage and filter with
-            # ``j in range(...)``, so 48 Python iterations did the work of 12.
-            # Same blocks, same order.
             stage_resblocks = self.resblocks[
                 i * self.num_kernels : (i + 1) * self.num_kernels
             ]
-            x = torch.nn.functional.leaky_relu(x, self.lrelu_slope)
-
             checkpointed = self.training and self.checkpointing
             if checkpointed:
                 x = checkpoint(ups, x, use_reentrant=False)
             else:
                 x = ups(x)
             x = x + noise_convs(har_source)
-            # Every block opens with ``leaky_relu(x)`` on this same ``x``.  Not
-            # under checkpointing, where passing it in would keep it alive
-            # until backward.
             activated = (
                 None if checkpointed
                 else torch.nn.functional.leaky_relu(x, LRELU_SLOPE)
             )
-            xs = None
+            branches = []
             for resblock in stage_resblocks:
                 if checkpointed:
                     y = checkpoint(resblock, x, use_reentrant=False)
                 else:
                     y = resblock(x, activated=activated)
-                # Not ``sum()``: it starts from ``0 + first``, a whole extra pass.
-                xs = y if xs is None else xs + y
-            x = xs / self.num_kernels
+                branches.append(y)
+            next_slope = self.lrelu_slope if i + 1 < self.num_upsamples else 0.01
+            x = vits_triton.stage_merge_lrelu(branches, next_slope)
 
-        x = torch.nn.functional.leaky_relu(x)
         x = torch.tanh(self.conv_post(x))
 
         return x

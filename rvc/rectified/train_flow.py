@@ -20,7 +20,7 @@ from torch._functorch import config as aot_config
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 
-from rvc.lib.catalog import NO_EMBEDDER
+from rvc.lib.catalog import NO_EMBEDDER, embedder_family, embedder_upsample_factor
 from rvc.lib.terminal import (
     info,
     print_model_summary,
@@ -54,6 +54,7 @@ from rvc.rectified.feature_cache import (
     load_cache,
 )
 from rvc.rectified.flow import build_flow, match_inputs, resize_speakers
+from rvc.rectified.flow.model import CONTENT_INPUT_KEYS, strip_content_inputs
 from rvc.rectified.flow_validation import evaluate, preview
 from rvc.rectified.mel import normalize_mel
 from rvc.rectified.muon import MuonAdamW
@@ -114,24 +115,214 @@ def freeze_voice(model) -> int:
     return frozen
 
 
-def adopt_pretrain(spec: dict, settings: dict) -> None:
-    """A fine-tune's time scale and band contrast, from its pretrain export's
-    config. A checkpoint records none, and the run's config stands."""
+#: Default harmonic contrast band edges (Hz) enabled by flow v2.
+V2_CONTRAST_EDGES = (2000, 4000, 6000, 8000, 10000, 12000, 14000, 17000)
+#: Default harmonic contrast band edges (Hz) enabled by flow v3, matching the
+#: multi-SR Nagi-STFT vocoder's 9-edge (10-band) contrast layout.
+V3_CONTRAST_EDGES = (2000, 4000, 6000, 8000, 10000, 12000, 14000, 17000, 20000)
+#: Structural fields copied from a v2 pretrain export into a fine-tune.
+V2_MODEL_KEYS = (
+    "version",
+    "content_bottleneck",
+    "content_dropout",
+    "prosody_deltas",
+    "relative_pitch",
+    "timbre_prototypes",
+    "t_sampling",
+    "mel_delta_weight",
+)
+
+
+def _apply_v2_defaults(settings: dict, sample_rate: int) -> None:
+    """Populate the v2 flow defaults on ``settings`` without altering v1 configs."""
+    model = settings.setdefault("model", {})
+    model["version"] = "v2"
+    model.setdefault("content_bottleneck", 256)
+    model.setdefault("content_dropout", 0.05)
+    model.setdefault("prosody_deltas", True)
+    model.setdefault("relative_pitch", True)
+    model.setdefault("timbre_prototypes", 12)
+    model.setdefault("t_sampling", "logit_normal")
+    model.setdefault("mel_delta_weight", 0.25)
+    model.setdefault("ref_sample_rate", 48000)
+    model["nyquist_hz"] = float(sample_rate) / 2.0
+    model.setdefault("contrast_band_edges", list(V2_CONTRAST_EDGES))
+    backbone = model.setdefault("backbone_args", {})
+    backbone.setdefault("frame_adaln", True)
+    backbone.setdefault("attn_layers", [1, 4])
+    backbone.setdefault("attn_heads", 8)
+    settings.setdefault("breathiness_dropout", 0.1)
+    settings["mel_bin_norm"] = True
+
+
+#: Structural fields copied from a v3 pretrain export into a fine-tune.
+V3_MODEL_KEYS = (
+    *V2_MODEL_KEYS,
+    "content_noise_std",
+    "phonation_predictor",
+    "phonation_loss_weight",
+    "f0_refiner",
+    "f0_style_loss_weight",
+    "duration_predictor",
+    "duration_loss_weight",
+    "ref_dropout",
+    "latent_dim",
+)
+
+
+def _apply_v3_defaults(settings: dict, sample_rate: int, preserve_content_bottleneck: bool = False) -> None:
+    """Populate the v3 style-cloning defaults on top of v2, paired with the
+    multi-SR Nagi-STFT vocoder by default (same mel/ref_sample_rate/norm and
+    9-edge contrast bands, while staying compatible with v2 vocoders).
+
+    With ``preserve_content_bottleneck=True`` (used by v2 -> v3 warm-start),
+    an existing ``content_bottleneck`` width, ``contrast_band_edges``, and
+    ``attn_layers`` layout are kept so v2 weights load cleanly without shape
+    mismatch.
+    """
+    model_pre = settings.setdefault("model", {})
+    backbone_pre = model_pre.setdefault("backbone_args", {})
+    if not preserve_content_bottleneck:
+        backbone_pre.setdefault("attn_layers", [0, 2, 4, 5])
+        model_pre.setdefault("contrast_band_edges", list(V3_CONTRAST_EDGES))
+    _apply_v2_defaults(settings, sample_rate)
+    model = settings.setdefault("model", {})
+    model["version"] = "v3"
+    # Pillar 1: Phonation prediction + gentle dropout (detached from encoder so speaker timbre stays pure).
+    model.setdefault("phonation_predictor", True)
+    model.setdefault("phonation_loss_weight", 0.15)
+    settings["breathiness_dropout"] = max(float(settings.get("breathiness_dropout", 0.0)), 0.15)
+    settings["tension_dropout"] = max(float(settings.get("tension_dropout", 0.0)), 0.15)
+    # Pillar 2: F0 Style Refiner (macro melody -> target speaker micro-prosody).
+    model.setdefault("f0_refiner", True)
+    model.setdefault("f0_style_loss_weight", 0.15)
+    # Pillar 3: In-Context Temporal Concatenation [ref | target] across all RoPE self-attention blocks.
+    backbone = model.setdefault("backbone_args", {})
+    if not backbone.get("ref_layers"):
+        backbone.setdefault("in_context_ref", True)
+    model.setdefault("ref_dropout", 0.3)
+    # Pillar 4: Full v2-width content bottleneck + gentler regularization to preserve diction & articulation.
+    if not preserve_content_bottleneck or not model.get("content_bottleneck"):
+        model["content_bottleneck"] = 256
+    model["content_dropout"] = 0.05
+    model.setdefault("content_noise_std", 0.01)
+    model.setdefault("duration_predictor", True)
+    model.setdefault("duration_loss_weight", 0.05)
+    # Partial speaker-layer adaptation in single-speaker v3 fine-tuning.
+    settings.setdefault("finetune_voice_lr_scale", 0.1)
+
+
+def _holdout_latent_config(config: dict) -> dict:
+    """Copy of ``config`` with augmentation disabled for the holdout latent cache."""
+    flow = dict(config["flow"])
+    flow["key_shift_scale"] = 0.0
+    flow["time_stretch_scale"] = 0.0
+    flow["key_shift_prob"] = 0.0
+    flow["time_stretch_prob"] = 0.0
+    return {**config, "flow": flow}
+
+
+def adopt_vocoder_latent(spec: dict, settings: dict) -> bool:
+    """When ``spec["vocoder"]`` is a ``nagi_stft_vae`` export, configure the
+    flow to operate in that VAE's continuous latent space, pin the cache key to
+    the vocoder file fingerprint, and guard against incompatible Mel pretrains."""
+    vocoder_path = spec.get("vocoder")
+    if not vocoder_path or not os.path.exists(vocoder_path):
+        return False
+    checkpoint = torch.load(vocoder_path, map_location="cpu", weights_only=True, mmap=True)
+    if checkpoint.get("kind") != "rectified_vocoder" or checkpoint.get("architecture") != "nagi_stft_vae":
+        if spec.get("pretrained_flow") and int(settings.get("model", {}).get("latent_dim", 0)) > 0:
+            raise ValueError(
+                "A latent VAE flow checkpoint cannot be paired with a Mel vocoder; "
+                "select the matching nagi_stft_vae export."
+            )
+        # When training a mel flow from scratch against a vocoder that declares
+        # contrast bands (e.g. Nagi-STFT), adopt its exact edges so every band
+        # reaches the vocoder instead of being dropped on a count mismatch.
+        if (
+            not spec.get("pretrained_flow")
+            and checkpoint.get("kind") == "rectified_vocoder"
+            and settings.get("model", {}).get("contrast_band_edges")
+        ):
+            voc_edges = (checkpoint.get("config", {}).get("vocoder", {}).get("model") or {}).get(
+                "contrast_band_edges"
+            )
+            if voc_edges:
+                settings["model"]["contrast_band_edges"] = list(voc_edges)
+        return False
+    vocoder_model = checkpoint.get("config", {}).get("vocoder", {}).get("model") or {}
+    latent_dim = int(vocoder_model.get("latent_dim", 0))
+    if latent_dim <= 0:
+        return False
+    pretrain_path = spec.get("pretrained_flow")
+    if pretrain_path and os.path.exists(pretrain_path):
+        pre_ckpt = torch.load(pretrain_path, map_location="cpu", weights_only=True, mmap=True)
+        pre_model = pre_ckpt.get("config", {}).get("flow", {}).get("model") or {}
+        pre_latent = int(pre_model.get("latent_dim", 0))
+        if pre_latent != latent_dim:
+            raise ValueError(
+                f"Incompatible pretrain ({os.path.basename(pretrain_path)} has latent_dim={pre_latent}) "
+                f"for nagi_stft_vae vocoder (latent_dim={latent_dim}). "
+                "Train a latent flow from scratch or use a pretrain with the same latent_dim."
+            )
+    stat = os.stat(vocoder_path)
+    model = settings.setdefault("model", {})
+    model["latent_dim"] = latent_dim
+    model["latent_vocoder"] = f"{os.path.basename(vocoder_path)}:{stat.st_size}:{int(stat.st_mtime)}"
+    model.pop("contrast_band_edges", None)
+    settings["mel_bin_norm"] = True
+    if "feature_cache" in spec:
+        settings["feature_cache"] = bool(settings.get("feature_cache", False) and spec["feature_cache"])
+    settings["key_shift_scale"] = 0.0
+    settings["time_stretch_scale"] = 0.0
+    settings["key_shift_prob"] = 0.0
+    settings["time_stretch_prob"] = 0.0
+    return True
+
+
+def adopt_pretrain(spec: dict, settings: dict, sample_rate: int = 44100) -> bool:
+    """Adopt a pretrain export's time scale, v2/v3 layout, and band contrast.
+
+    Returns ``True`` when warm-starting a ``v3`` run from a ``v2`` pretrain
+    (``spec["flow_version"] == "v3"`` with a ``v2`` ``pretrained_flow``).
+    """
     if not spec.get("pretrained_flow"):
-        return
+        return False
     checkpoint = torch.load(spec["pretrained_flow"], map_location="cpu", weights_only=True, mmap=True)
     pretrain = checkpoint.get("config", {}).get("flow", {}).get("model")
     if pretrain is None:
-        return
+        return False
     # Not in the weights, and a network reads another scale's times as noise.
-    time_scale = float((pretrain.get("backbone_args") or {}).get("time_scale", 1000.0))
-    settings["model"].setdefault("backbone_args", {})["time_scale"] = time_scale
+    pre_backbone = pretrain.get("backbone_args") or {}
+    time_scale = float(pre_backbone.get("time_scale", 1000.0))
+    backbone_args = settings["model"].setdefault("backbone_args", {})
+    backbone_args["time_scale"] = time_scale
+    pre_version = pretrain.get("version")
+    requested = str(spec.get("flow_version", "")).lower()
+    warmstart = pre_version == "v2" and requested == "v3"
+    if pre_version in ("v2", "v3"):
+        keys = V3_MODEL_KEYS if pre_version == "v3" else V2_MODEL_KEYS
+        for key in keys:
+            if key in pretrain:
+                settings["model"][key] = pretrain[key]
+        if "ref_sample_rate" in pretrain:
+            settings["model"]["ref_sample_rate"] = pretrain["ref_sample_rate"]
+        backbone_keys = ("frame_adaln", "attn_layers", "attn_heads")
+        if pre_version == "v3":
+            backbone_keys = (*backbone_keys, "in_context_ref", "ref_layers", "ref_heads", "ref_slots")
+        for key in backbone_keys:
+            if key in pre_backbone:
+                backbone_args[key] = pre_backbone[key]
+        settings["mel_bin_norm"] = True
     # The contrast rows are part of the weights' shape, whatever the run's config says.
     edges = pretrain.get("contrast_band_edges")
     if edges:
         settings["model"]["contrast_band_edges"] = edges
     else:
         settings["model"].pop("contrast_band_edges", None)
+    if warmstart:
+        _apply_v3_defaults(settings, int(sample_rate), preserve_content_bottleneck=True)
+    return warmstart
 
 
 def conditioning_norms(model) -> dict:
@@ -188,15 +379,20 @@ def load_preview_vocoder(path: str, config: dict, device):
     return vocoder.to(device)
 
 
-def apply_spec(spec: dict, settings: dict) -> None:
+def apply_spec(spec: dict, settings: dict, sample_rate: int = 44100, speakers: int = 1) -> None:
     """The run's own switches over the config's: the feature cache can be
     turned off for a run, which then augments as it goes, in fixed segments,
-    and a fine-tune takes the ``finetune_`` augmentation shares the config has."""
+    and a single-speaker fine-tune takes the ``finetune_`` augmentation shares."""
     settings["feature_cache"] = bool(settings.get("feature_cache", False) and spec.get("feature_cache", True))
     if spec.get("pretrained_flow"):
-        for key in FINETUNE_AUGMENTATION:
-            if "finetune_" + key in settings:
-                settings[key] = settings["finetune_" + key]
+        if speakers == 1:
+            for key in FINETUNE_AUGMENTATION:
+                if "finetune_" + key in settings:
+                    settings[key] = settings["finetune_" + key]
+    elif str(spec.get("flow_version", "v2")).lower() == "v3":
+        _apply_v3_defaults(settings, int(sample_rate))
+    elif str(spec.get("flow_version", "v2")).lower() == "v2":
+        _apply_v2_defaults(settings, int(sample_rate))
 
 
 def bucketed(settings: dict) -> bool:
@@ -214,7 +410,13 @@ def build_loaders(ranks: Ranks, name: str, config: dict, entries, holdout_entrie
     segments' worth of padded frames."""
     settings = config["flow"]
     segment = int(settings["segment_frames"])
-    dataset = RectifiedDataset(entries, config, "flow", segment)
+    content_upsample = embedder_upsample_factor(embedder_of(name))
+    is_latent = int(settings["model"].get("latent_dim", 0)) > 0
+    use_cache = bool(settings.get("feature_cache", False))
+    raw_audio = is_latent and not use_cache
+    dataset = RectifiedDataset(
+        entries, config, "flow", segment, content_upsample=content_upsample, raw_audio=raw_audio
+    )
     # Per GPU, as in the RVC trainer.
     if len(dataset) // ranks.world < batch_size:
         raise ValueError(
@@ -257,8 +459,19 @@ def build_loaders(ranks: Ranks, name: str, config: dict, entries, holdout_entrie
         )
     holdout = None
     if holdout_entries and ranks.main:
+        holdout_base = RectifiedDataset(
+            holdout_entries, config, "flow", segment, augment=False,
+            content_upsample=content_upsample, raw_audio=raw_audio,
+        )
+        if is_latent and use_cache:
+            holdout_cfg = _holdout_latent_config(config)
+            holdout_items = CachedFlowDataset(
+                holdout_base, *load_cache(name, holdout_cfg, holdout_entries), segment
+            )
+        else:
+            holdout_items = holdout_base
         holdout = DataLoader(
-            RectifiedDataset(holdout_entries, config, "flow", segment, augment=False),
+            holdout_items,
             batch_size=min(batch_size, len(holdout_entries)),
             num_workers=min(2, workers),
             collate_fn=collate,
@@ -274,20 +487,98 @@ def augment_share(settings: dict, kind: str) -> str:
     return f"{100 * settings.get(kind + '_prob', 0):g}%"
 
 
-def configure_model(spec: dict, settings: dict, state, main_rank: bool) -> bool:
+def configure_model(spec: dict, settings: dict, state, main_rank: bool, sample_rate: int = 44100) -> bool:
     """Write what the run decides, not the config, into ``settings["model"]``:
-    mean flow and the time scale, a fine-tune's being its pretrain's (set by
-    ``adopt_pretrain``).
+    mean flow, flow version, and the time scale, a fine-tune's being its
+    pretrain's (set by ``adopt_pretrain``).
     ``state`` is the checkpoint being resumed, or None. Returns whether the run
     trains mean flow."""
     # A resumed run keeps what it started with.
     mean_flow = bool(spec.get("mean_flow", False))
     if state is not None:
-        started_with = any(key.startswith("backbone.span_mlp.") for key in state["model"])
+        state_model = state["model"]
+        started_with = any(key.startswith("backbone.span_mlp.") for key in state_model)
         if started_with != mean_flow and main_rank:
             warning(f"This run was started {'with' if started_with else 'without'} mean flow "
                     f"and resumes that way; start fresh to change it.", tag=TAG)
         mean_flow = started_with
+        if "encoder.content_down.0.weight" in state_model:
+            settings.setdefault("model", {})["content_bottleneck"] = int(
+                state_model["encoder.content_down.0.weight"].shape[0]
+            )
+        resumed_v3 = any(
+            key.startswith((
+                "phonation_predictor.",
+                "f0_refiner.",
+                "duration_predictor.",
+                "backbone.ref_encoder.",
+                "backbone.ref_cond",
+            ))
+            for key in state_model
+        )
+        resumed_v2 = any(key.startswith("encoder.timbre_bank") for key in state_model)
+        if resumed_v3:
+            model_cfg = settings.setdefault("model", {})
+            backbone_cfg = model_cfg.setdefault("backbone_args", {})
+            if "backbone.output.weight" in state_model:
+                out_ch = int(state_model["backbone.output.weight"].shape[0])
+                n_mels = int(model_cfg.get("n_mels", 128))
+                if out_ch == n_mels + len(V2_CONTRAST_EDGES) + 1:
+                    model_cfg["contrast_band_edges"] = list(V2_CONTRAST_EDGES)
+                elif out_ch == n_mels + len(V3_CONTRAST_EDGES) + 1:
+                    model_cfg["contrast_band_edges"] = list(V3_CONTRAST_EDGES)
+            resumed_attn = sorted(
+                int(key.split(".")[2])
+                for key in state_model
+                if key.startswith("backbone.attn_blocks.") and key.endswith(".proj.weight")
+            )
+            if resumed_attn:
+                backbone_cfg["attn_layers"] = resumed_attn
+            if any(key.startswith("backbone.ref_encoder.") for key in state_model):
+                resumed_ref = sorted(
+                    int(key.split(".")[2])
+                    for key in state_model
+                    if key.startswith("backbone.ref_blocks.") and key.endswith(".out_proj.weight")
+                )
+                backbone_cfg["in_context_ref"] = False
+                backbone_cfg["ref_layers"] = resumed_ref or [4, 5]
+                backbone_cfg.setdefault("ref_heads", 8)
+                backbone_cfg.setdefault("ref_slots", int(state_model["backbone.ref_encoder.null_ref_kv"].shape[1]))
+            elif "backbone.ref_cond" in state_model:
+                backbone_cfg["in_context_ref"] = True
+                for key in ("ref_layers", "ref_heads", "ref_slots"):
+                    backbone_cfg.pop(key, None)
+            _apply_v3_defaults(settings, int(sample_rate), preserve_content_bottleneck=True)
+        elif resumed_v2:
+            model_cfg = settings.setdefault("model", {})
+            for key in (
+                "phonation_predictor",
+                "phonation_loss_weight",
+                "f0_refiner",
+                "f0_style_loss_weight",
+                "duration_predictor",
+                "duration_loss_weight",
+                "content_noise_std",
+                "ref_dropout",
+            ):
+                model_cfg.pop(key, None)
+            backbone_cfg = model_cfg.get("backbone_args")
+            if isinstance(backbone_cfg, dict):
+                for key in ("in_context_ref", "ref_layers", "ref_heads", "ref_slots"):
+                    backbone_cfg.pop(key, None)
+            _apply_v2_defaults(settings, int(sample_rate))
+            if main_rank and str(spec.get("flow_version", "")).lower() == "v3":
+                warning(
+                    "This run was started as v2 and resumes as v2; pass --fresh true "
+                    "--pretrained_flow <v2_export> to warm-start v2 -> v3.",
+                    tag=TAG,
+                )
+    elif not spec.get("pretrained_flow"):
+        requested = str(spec.get("flow_version", "v2")).lower()
+        if requested == "v3":
+            _apply_v3_defaults(settings, int(sample_rate))
+        elif requested == "v2":
+            _apply_v2_defaults(settings, int(sample_rate))
     settings["model"]["mean_flow"] = mean_flow
     backbone_args = settings["model"].setdefault("backbone_args", {})
     if not spec.get("pretrained_flow") and mean_flow and "time_scale" not in backbone_args:
@@ -303,16 +594,21 @@ def configure_model(spec: dict, settings: dict, state, main_rank: bool) -> bool:
 
 
 @torch.no_grad()
-def mel_statistics(ranks: Ranks, loader, data: dict):
-    """Mean and spread of each mel bin, [n_mels] each, in the data's
-    normalisation, over the first ``MEL_STATS_BATCHES`` batches of every rank.
+def mel_statistics(ranks: Ranks, loader, data: dict, is_latent: bool = False, latent_encoder=None):
+    """Mean and spread of each mel bin or latent channel, [channels] each,
+    over the first ``MEL_STATS_BATCHES`` batches of every rank.
     Every rank must call it."""
     total = squares = frames = 0.0
     for index, (mel, inputs) in enumerate(loader):
         if index >= MEL_STATS_BATCHES:
             break
         mask = inputs.mask.to(ranks.device).double()
-        mel = normalize_mel(mel.to(ranks.device), data).double() * mask
+        target = mel.to(ranks.device)
+        if latent_encoder is not None:
+            target = latent_encoder.encode(target)[:, :, : mask.shape[-1]]
+        elif not is_latent:
+            target = normalize_mel(target, data)
+        mel = target.double() * mask
         total = total + mel.sum((0, 2))
         squares = squares + mel.square().sum((0, 2))
         frames = frames + mask.sum()
@@ -322,11 +618,23 @@ def mel_statistics(ranks: Ranks, loader, data: dict):
     return mean.float(), std.float()
 
 
-def build_optimizer(model, settings: dict, base_lr: float):
+def build_optimizer(model, settings: dict, base_lr: float, param_lr_scales=None):
     if settings.get("optimizer", "adamw") == "muon":
         return MuonAdamW(
             model, base_lr, muon_weight_decay=settings["weight_decay"],
-            betas=tuple(settings["betas"]),
+            betas=tuple(settings["betas"]), param_lr_scales=param_lr_scales,
+        )
+    if param_lr_scales:
+        by_scale = {}
+        for p in model.parameters():
+            if p.requires_grad:
+                by_scale.setdefault(float(param_lr_scales.get(id(p), 1.0)), []).append(p)
+        groups = [
+            {"params": members, "lr": base_lr * scale, "lr_scale": scale}
+            for scale, members in by_scale.items()
+        ]
+        return torch.optim.AdamW(
+            groups, betas=tuple(settings["betas"]), weight_decay=settings["weight_decay"],
         )
     return torch.optim.AdamW(
         model.parameters(), base_lr, betas=tuple(settings["betas"]),
@@ -334,10 +642,35 @@ def build_optimizer(model, settings: dict, base_lr: float):
     )
 
 
-def restore(spec: dict, name: str, resume, state, model, optimizer, ema, scaler):
+def detect_embedder_swap(pretrain_path: str, experiment_embedder: str) -> tuple[bool, str]:
+    """Return ``(is_swap, pretrain_embedder)`` when ``pretrain_path`` records
+    a different content-embedder family than ``experiment_embedder``."""
+    if not pretrain_path:
+        return False, ""
+    checkpoint = torch.load(pretrain_path, map_location="cpu", weights_only=True, mmap=True)
+    trained_on = checkpoint.get("embedder_model") or ""
+    if trained_on and embedder_family(trained_on) != embedder_family(experiment_embedder):
+        return True, trained_on
+    return False, trained_on
+
+
+def restore(
+    spec: dict,
+    name: str,
+    resume,
+    state,
+    model,
+    optimizer,
+    ema,
+    scaler,
+    warmstart: bool = False,
+    embedder_swap: bool = False,
+    pretrain_embedder: str = "",
+):
     """Load the checkpoint ``state`` of ``resume``, or the pretrain of a
-    fine-tune. Returns the epoch and step to continue from, the FP16 steps
-    skipped so far and where the run starts from, in words."""
+    fine-tune / v2 -> v3 warm-start / multi-speaker embedder-swap warm-start.
+    Returns the epoch and step to continue from, the FP16 steps skipped so far
+    and where the run starts from, in words."""
     if resume:
         model.load_state_dict(match_inputs(state["model"], model))
         optimizer.load_state_dict(state["optimizer"])
@@ -350,11 +683,22 @@ def restore(spec: dict, name: str, resume, state, model, optimizer, ema, scaler)
         return state["epoch"] + 1, state["step"], skipped, f"resumed from {os.path.basename(resume)}"
     pretrain = spec.get("pretrained_flow")
     if pretrain:
+        if embedder_swap and model.speaker_count > 1:
+            weights = resize_speakers(pretrained_weights(pretrain), model.speaker_count)
+            weights = strip_content_inputs(weights)
+            model.load_state_dict(match_inputs(weights, model, allow_missing_prefixes=CONTENT_INPUT_KEYS))
+            ema.reseed(model)
+            parts = []
+            if warmstart:
+                parts.append("v2 -> v3")
+            parts.append(f"{pretrain_embedder} -> {embedder_of(name)}")
+            return 1, 0, 0, f"warm-start ({', '.join(parts)}) from {os.path.basename(pretrain)}"
         check_pretrain_embedder(pretrain, embedder_of(name))
         weights = resize_speakers(pretrained_weights(pretrain), model.speaker_count)
         model.load_state_dict(match_inputs(weights, model))
         ema.reseed(model)
-        return 1, 0, 0, f"fine-tune from {os.path.basename(pretrain)}"
+        label = "warm-start v2 -> v3" if warmstart else "fine-tune"
+        return 1, 0, 0, f"{label} from {os.path.basename(pretrain)}"
     return 1, 0, 0, "scratch"
 
 
@@ -448,20 +792,40 @@ def main(spec_path: str) -> None:
     install_stop_handlers()
     config = load_run_config(spec["model_name"])
     settings = config["flow"]
-    apply_spec(spec, settings)
-    adopt_pretrain(spec, settings)
+    sample_rate = int(config["data"]["sample_rate"])
     speakers = speaker_count(read_filelist(spec["model_name"]))
-    if spec.get("pretrained_flow") and speakers > 1:
+    apply_spec(spec, settings, sample_rate, speakers=speakers)
+    warmstart = adopt_pretrain(spec, settings, sample_rate)
+    adopt_vocoder_latent(spec, settings)
+    embedder_swap, _ = detect_embedder_swap(spec.get("pretrained_flow", ""), embedder_of(spec["model_name"]))
+    if settings["model"].get("ref_sample_rate"):
+        settings["model"]["nyquist_hz"] = float(sample_rate) / 2.0
+        config["data"]["mel_fmax"] = float(settings["model"]["ref_sample_rate"]) / 2.0
+    if spec.get("pretrained_flow") and speakers > 1 and not warmstart and not embedder_swap:
         raise ValueError(
             f"A pretrained flow does not fine-tune to {speakers} speakers. Use a dataset of one speaker, "
-            "or train without a pretrained flow."
+            "pass flow_version='v3' to warm-start from a v2 pretrain, swap embedders on a multi-speaker "
+            "pretrain, or train without a pretrained flow."
         )
     if settings.get("feature_cache", False):
         # Before the ranks start, which then only read it.
         # Sorted: every extraction shuffles the filelist anew, and the cache is keyed by its order.
         entries = sorted(read_filelist(spec["model_name"]))
-        entries, _ = split_holdout(entries, int(settings.get("holdout_clips", 0)))
-        build_cache(spec["model_name"], config, entries, loader_workers(settings.get("num_workers", 4)))
+        entries, holdout_entries = split_holdout(entries, int(settings.get("holdout_clips", 0)))
+        latent_vocoder = None
+        if int(settings["model"].get("latent_dim", 0)) > 0:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            latent_vocoder = load_preview_vocoder(spec.get("vocoder", ""), config, device)
+        build_cache(
+            spec["model_name"], config, entries, loader_workers(settings.get("num_workers", 4)),
+            latent_vocoder=latent_vocoder,
+        )
+        if latent_vocoder is not None and holdout_entries:
+            build_cache(
+                spec["model_name"], _holdout_latent_config(config), holdout_entries,
+                loader_workers(settings.get("num_workers", 4)), latent_vocoder=latent_vocoder,
+            )
+        del latent_vocoder
     launch(train, spec_path, parse_gpus(spec.get("gpu", "0")))
 
 
@@ -480,8 +844,16 @@ def train(ranks: Ranks, spec_path: str) -> None:
         )
     config = load_run_config(name)
     settings = config["flow"]
-    apply_spec(spec, settings)
-    adopt_pretrain(spec, settings)
+    sample_rate = int(config["data"]["sample_rate"])
+    entries = sorted(read_filelist(name))
+    speakers = speaker_count(entries)
+    apply_spec(spec, settings, sample_rate, speakers=speakers)
+    warmstart = adopt_pretrain(spec, settings, sample_rate)
+    adopt_vocoder_latent(spec, settings)
+    embedder_swap, pretrain_embedder = detect_embedder_swap(spec.get("pretrained_flow", ""), embedder_of(name))
+    if settings["model"].get("ref_sample_rate"):
+        settings["model"]["nyquist_hz"] = float(sample_rate) / 2.0
+        config["data"]["mel_fmax"] = float(settings["model"]["ref_sample_rate"]) / 2.0
     out_dir = run_dir(name, "flow")
     os.makedirs(out_dir, exist_ok=True)
 
@@ -492,55 +864,101 @@ def train(ranks: Ranks, spec_path: str) -> None:
     # evaluation and previews are not.
     torch.backends.cudnn.benchmark = bool(settings.get("cudnn_benchmark", False))
 
-    entries = sorted(read_filelist(name))
-    speakers = speaker_count(entries)
     entries, holdout_entries = split_holdout(entries, int(settings.get("holdout_clips", 0)))
     batch_size = int(spec["batch_size"])
     dataset, loader, sampler, holdout = build_loaders(ranks, name, config, entries, holdout_entries, batch_size)
 
     resume = None if spec.get("fresh") else latest_checkpoint(out_dir, "F")
     state = torch.load(resume, map_location="cpu", weights_only=True) if resume else None
-    finetune = bool(spec.get("pretrained_flow"))
-    mean_flow = configure_model(spec, settings, state, main_rank)
+    finetune = bool(spec.get("pretrained_flow")) and not ((warmstart or embedder_swap) and speakers > 1)
+    mean_flow = configure_model(spec, settings, state, main_rank, sample_rate)
     model = build_flow(config, speakers).to(device)
     if model.contrast_band_edges and not settings.get("mel_bin_norm", False):
         # Under the mel's one normalisation the contrast rows barely move.
         raise ValueError("A flow with contrast_band_edges needs mel_bin_norm.")
     speaker_dropout = float(settings["speaker_dropout"])
     tension_dropout = float(settings.get("tension_dropout", 0.0)) if model.encoder.tension is not None else 0.0
-    voice_frozen = finetune and speakers == 1 and settings.get("finetune_freeze_voice", True)
-    if voice_frozen:
-        freeze_voice(model)
-        speaker_dropout = 0.0
+    breathiness_dropout = (
+        float(settings.get("breathiness_dropout", 0.0)) if model.encoder.breathiness is not None else 0.0
+    )
+    voice_lr_scale = float(settings.get("finetune_voice_lr_scale", 0.0))
+    voice_frozen = False
+    param_lr_scales = None
+    if finetune and speakers == 1:
+        if model.version == "v3" and voice_lr_scale > 0.0:
+            model.encoder.content_noise_std = 0.0
+            param_lr_scales = {}
+            for module in filter(None, [model.backbone.time_mlp, *model.speaker_layers()]):
+                for param in module.parameters():
+                    param_lr_scales[id(param)] = voice_lr_scale
+            speaker_dropout = 0.0
+        elif settings.get("finetune_freeze_voice", True):
+            freeze_voice(model)
+            voice_frozen = True
+            speaker_dropout = 0.0
     base_lr = settings["finetune_learning_rate"] if finetune else settings["learning_rate"]
     if spec.get("learning_rate"):
         base_lr = float(spec["learning_rate"])
-    optimizer = build_optimizer(model, settings, base_lr)
+    optimizer = build_optimizer(model, settings, base_lr, param_lr_scales=param_lr_scales)
     amp_dtype, scaler = amp_setup(spec.get("precision", "fp32"), device, TAG)
 
     # A fine-tune is too short for the pretrain's 10k-step horizon.
     ema_decay = settings.get("finetune_ema_decay", settings["ema_decay"]) if finetune else settings["ema_decay"]
     ema = WeightEMA(model, ema_decay)
-    epoch, step, skipped, starting_point = restore(spec, name, resume, state, model, optimizer, ema, scaler)
+    epoch, step, skipped, starting_point = restore(
+        spec,
+        name,
+        resume,
+        state,
+        model,
+        optimizer,
+        ema,
+        scaler,
+        warmstart=warmstart,
+        embedder_swap=embedder_swap,
+        pretrain_embedder=pretrain_embedder,
+    )
     saved_progress = state.get("progress") if resume else None
     # Its CPU copy would otherwise stay in RAM for the whole run.
     state = None
-    # A resumed run and a fine-tune keep the statistics their weights came with.
-    if settings.get("mel_bin_norm", False) and not resume and not finetune:
-        model.set_mel_stats(*mel_statistics(ranks, loader, config["data"]))
+    vocoder_path = spec.get("vocoder", "")
+    online_latent = bool(model.is_latent and not settings.get("feature_cache", False))
+    vocoder = load_preview_vocoder(vocoder_path, config, device) if (main_rank or online_latent) else None
+    if vocoder is not None:
+        vocoder.requires_grad_(False)
+    if online_latent and (vocoder is None or not getattr(vocoder, "is_vae", False)):
+        raise ValueError(
+            "Latent flow training without feature_cache requires a valid nagi_stft_vae vocoder."
+        )
+    latent_encoder = vocoder if online_latent else None
+    # A resumed run, a fine-tune, or a v2 -> v3 warm-start keeps the statistics its weights came with.
+    if settings.get("mel_bin_norm", False) and not resume and not spec.get("pretrained_flow"):
+        model.set_mel_stats(
+            *mel_statistics(ranks, loader, config["data"], is_latent=model.is_latent, latent_encoder=latent_encoder)
+        )
         ema.reseed(model)
 
-    writer = SummaryWriter(os.path.join(out_dir, "eval")) if main_rank else None
+    writer = SummaryWriter(os.path.join(out_dir, "eval"), flush_secs=15, purge_step=step + 1) if main_rank else None
+    if main_rank:
+        writer.flush()
+        if step > 0:
+            info(f"TensorBoard writer initialized; purging logs after step {step}.", tag=TAG)
     previews = RectifiedPreviews(out_dir, config, step, device) if main_rank else None
     # The preview clip, with whether it is held out: the reference clip, which
     # may be another voice's, or else one held-out clip, a sure reconstruction.
     clips = []
+    ref_audios = []
     if main_rank:
         reference = dataset.reference()
         if reference is not None:
             clips = [(reference, False)]
         elif holdout is not None:
             clips = [(clip, True) for clip in holdout.dataset.speaker_clips(1)]
+        if model.backbone.supports_ref:
+            ref_audios = [
+                dataset.speaker_reference_audio(int(clip.inputs.speaker[0].item()), exclude_path=clip.path)
+                for clip, _ in clips
+            ]
     # A fine-tune is short, so it previews more often; experiments whose config
     # predates the key get the same.
     preview_interval = int(
@@ -588,8 +1006,6 @@ def train(ranks: Ranks, spec_path: str) -> None:
         # Two models with different layers then train on the same noise and times.
         model.generator = torch.Generator(device).manual_seed(int(settings["stream_seed"]) + 1 + ranks.rank)
     embedder = embedder_of(name)
-    vocoder_path = spec.get("vocoder", "")
-    vocoder = load_preview_vocoder(vocoder_path, config, device) if main_rank else None
 
     if main_rank:
         print_model_summary([("Flow", model)], title="Rectified flow")
@@ -597,13 +1013,15 @@ def train(ranks: Ranks, spec_path: str) -> None:
             [
                 ("Model", f"{name}, {speakers} speakers" + (", voice frozen" if voice_frozen else "")),
                 ("Data", f"{len(dataset)} clips ({len(holdout_entries)} held out), "
-                         + (f"{len(loader.dataset)} cached items, " if settings.get("feature_cache", False) else "")
+                         + (f"{len(loader.dataset)} cached items, " if settings.get("feature_cache", False)
+                            else ("on-the-fly VAE latents, " if online_latent else ""))
                          + (f"whole clips in batches of up to {batch_size * settings['segment_frames']} frames, "
                             if bucketed(settings) else f"batch {batch_size} x {settings['segment_frames']} frames, ")
                          + f"{len(loader)} steps per epoch"),
                 ("Epochs", f"{epoch} -> {total_epochs}, saving every {save_every}, {starting_point}"),
-                ("Backbone", "LYNXNet2"
+                ("Backbone", f"LYNXNet2 ({model.version})"
                              + (" with adaLN" if model.backbone.voice is not None else "")
+                             + (", in-context ref" if model.backbone.in_context_ref else "")
                              + (f", shallow from t={model.t_start:g}" if model.t_start > 0 else "")
                              + (", dual timestep" if model.dual_timestep else "")
                              + (f", mean flow on {100 * mean_ratio:g}% of each batch" if mean_ratio > 0 else "")
@@ -652,13 +1070,19 @@ def train(ranks: Ranks, spec_path: str) -> None:
             for batch_index, (mel, inputs) in enumerate(loader):
                 step_started = time.perf_counter()
                 data_wait += step_started - fetch_started
-                mel = normalize_mel(mel.to(device, non_blocking=True), config["data"])
                 inputs = inputs.to(device, non_blocking=True)
+                if latent_encoder is not None:
+                    with torch.no_grad():
+                        mel = latent_encoder.encode(mel.to(device, non_blocking=True))[:, :, : inputs.mask.shape[-1]]
+                elif not model.is_latent:
+                    mel = normalize_mel(mel.to(device, non_blocking=True), config["data"])
+                else:
+                    mel = mel.to(device, non_blocking=True)
 
                 run_progress = schedule_progress(step, warmup, total_steps, lr_anchor)
                 lr = learning_rate(base_lr, step, warmup, run_progress, final_ratio)
                 for group in optimizer.param_groups:
-                    group["lr"] = lr
+                    group["lr"] = lr * group.get("lr_scale", 1.0)
                 alpha = mean_flow_alpha(run_progress, alpha_share, alpha_min)
                 with backward_context(), torch.autocast(
                     device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None
@@ -666,6 +1090,7 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     flow_loss, aux_loss, mean_losses = train_model(
                         mel * inputs.mask, inputs,
                         speaker_dropout=speaker_dropout, tension_dropout=tension_dropout,
+                        breathiness_dropout=breathiness_dropout,
                         backbone=backbone, mean_ratio=mean_ratio, mean_guidance=mean_guidance, alpha=alpha,
                     )
                     loss = flow_loss
@@ -732,9 +1157,12 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     for tag, value in scalars.items():
                         writer.add_scalar(tag, value, step)
                 if clips and step % preview_interval == 0:
-                    preview(model, ema, previews, clips, vocoder, config["data"], device, epoch, step)
+                    preview(
+                        model, ema, previews, clips, vocoder, config["data"], device, epoch, step,
+                        ref_audios=ref_audios,
+                    )
                 if holdout is not None and eval_interval and step % eval_interval == 0:
-                    evaluate(model, ema, holdout, config["data"], device, amp_dtype, writer, step)
+                    evaluate(model, ema, holdout, config["data"], device, amp_dtype, writer, step, vocoder=vocoder)
                 if ranks.stop_requested():
                     # Nothing is being written at a batch boundary.
                     finish_stop(writer)
@@ -749,7 +1177,10 @@ def train(ranks: Ranks, spec_path: str) -> None:
                 save(out_dir, name, spec.get("checkpoints", "latest"), model, optimizer, ema, scaler, epoch, step,
                      skipped, schedule_progress(step, warmup, total_steps, lr_anchor), export)
                 if clips:
-                    preview(model, ema, previews, clips, vocoder, config["data"], device, epoch, step)
+                    preview(
+                        model, ema, previews, clips, vocoder, config["data"], device, epoch, step,
+                        ref_audios=ref_audios,
+                    )
             writer.flush()
         epoch += 1
 

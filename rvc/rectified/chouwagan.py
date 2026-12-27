@@ -62,6 +62,11 @@ try:
 except ImportError:
     FusedAntiAliasedLeakyReLU = None
 
+try:
+    from rvc.rectified import nagi_stft_triton
+except ImportError:
+    nagi_stft_triton = None
+
 #: ``architecture`` of a ChouwaGAN rectified vocoder export, and of its runs.
 ARCHITECTURE = "chouwagan"
 SOURCE_F0_FLOOR = 50.0
@@ -1322,6 +1327,14 @@ class SpectralDiscriminator(nn.Module):
         self.phase = bool(phase)
         self.min_bin = int(min_bin)
         self.register_buffer("window", torch.hann_window(win_length), persistent=False)
+        if self.phase:
+            bins = torch.arange(self.min_bin, self.fft_size // 2 + 1, dtype=torch.float32)
+            advance_angle = -2 * math.pi * bins * self.hop_size / self.fft_size
+            self.register_buffer(
+                "phase_own",
+                torch.polar(torch.ones_like(advance_angle), advance_angle).view(1, -1, 1),
+                persistent=False,
+            )
         first = int(first_channels or channels)
         self.input_conv = weight_norm(nn.Conv2d(5 if self.phase else 1, first, 1))
         self.convs = nn.ModuleList(
@@ -1364,11 +1377,10 @@ class SpectralDiscriminator(nn.Module):
         convolutions barely read; these relations they do. The band is first
         brought to unit RMS, its level being the magnitude heads' to judge."""
         spec = spec / (spec.abs().square().mean((1, 2), keepdim=True).sqrt() + 1e-8)
+        if nagi_stft_triton is not None and spec.is_cuda:
+            return nagi_stft_triton.phase_relations(spec, self.phase_own, self.compression, PHASE_FLOOR)
         magnitude = (spec.abs() + PHASE_FLOOR) ** self.compression - PHASE_FLOOR ** self.compression
-        bins = torch.arange(self.min_bin, self.min_bin + spec.shape[1], device=spec.device)
-        advance_angle = -2 * math.pi * bins * self.hop_size / self.fft_size
-        own = torch.polar(torch.ones(bins.shape, device=spec.device), advance_angle)
-        advance = spec[..., 1:] * spec[..., :-1].conj() * own.view(1, -1, 1)
+        advance = spec[..., 1:] * spec[..., :-1].conj() * self.phase_own[:, :spec.shape[1]]
         step = spec[:, 1:] * spec[:, :-1].conj()
         # Over a floor, so a quiet bin's phasor shrinks and its slope stays bounded.
         advance = advance / (advance.abs() + PHASE_FLOOR ** 2) * magnitude[..., 1:]

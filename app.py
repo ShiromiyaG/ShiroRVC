@@ -124,6 +124,7 @@ APP_LANGUAGE = i18n.install_resolved(
 from tabs.inference.inference import inference_tab
 from tabs.train.train import train_tab
 from tabs.rectified.rectified import rectified_tab
+from tabs.sovits.sovits import sovits_tab
 from tabs.utilities.utilities import utilities_tab
 from tabs.download.download import download_tab
 from tabs.tts.tts import tts_tab
@@ -194,6 +195,10 @@ with gr.Blocks(title=APP_TITLE) as interface:
                         inference_tab(tab)
                     with gr.Tab(_("Training")):
                         train_tab(tab)
+
+            with gr.Tab(_("so-vits-svc 4.1")) as tab:
+                with gr.Column(elem_classes=["rvc-card"]):
+                    sovits_tab(tab)
 
             with gr.Tab(_("TTS")) as tab:
                 with gr.Column(elem_classes=["rvc-card"]):

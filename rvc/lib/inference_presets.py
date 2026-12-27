@@ -20,8 +20,8 @@ import json
 import math
 import os
 
-F0_METHODS = ("crepe", "crepe-tiny", "rmvpe", "fcpe")
-EMBEDDER_MODELS = ("contentvec", "spin_v2")
+F0_METHODS = ("crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid")
+EMBEDDER_MODELS = ("contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x")
 EXPORT_FORMATS = ("WAV", "MP3", "FLAC", "OGG", "M4A")
 
 #: Keys whose value is one of a fixed set.

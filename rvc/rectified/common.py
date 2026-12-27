@@ -284,9 +284,11 @@ def check_pretrain_embedder(path: str, embedder: str) -> None:
     """Raise when the flow export at ``path`` was trained on another content
     embedder's features than ``embedder``. A checkpoint records none, so it
     passes."""
+    from rvc.lib.catalog import embedder_family
+
     checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     trained_on = checkpoint.get("embedder_model")
-    if trained_on and trained_on != embedder:
+    if trained_on and embedder_family(trained_on) != embedder_family(embedder):
         raise ValueError(
             f"{os.path.basename(path)} was trained on {trained_on} features, and this "
             f"experiment was extracted with {embedder}. Use a {embedder} pretrain, or "
@@ -335,13 +337,24 @@ class RectifiedDataset(Dataset):
     band contrast after the bins.
     """
 
-    def __init__(self, entries, config: dict, mode: str, segment_frames: int, augment: bool = True):
+    def __init__(
+        self,
+        entries,
+        config: dict,
+        mode: str,
+        segment_frames: int,
+        augment: bool = True,
+        content_upsample: int = 2,
+        raw_audio: bool = False,
+    ):
         if mode not in ("vocoder", "flow"):
             raise ValueError(f"mode must be 'vocoder' or 'flow', not {mode!r}.")
         self.entries = entries
         self.data = config["data"]
         self.mode = mode
         self.segment_frames = int(segment_frames)
+        self.content_upsample = int(content_upsample)
+        self.raw_audio = bool(raw_audio) and mode == "flow"
         self.hop = int(self.data["hop_length"])
         self.sample_rate = int(self.data["sample_rate"])
         self.mel = LogMel.from_config(self.data)
@@ -406,6 +419,7 @@ class RectifiedDataset(Dataset):
         return upsample_content(
             torch.from_numpy(np.load(self.entries[index][1], allow_pickle=False).astype(np.float32)),
             self.data["content_interpolation"],
+            factor=self.content_upsample,
         )
 
     def source(self, index):
@@ -443,18 +457,20 @@ class RectifiedDataset(Dataset):
         """A crop shifted and stretched as ``features`` does, both drawn when
         augmenting."""
         key_shift, hop = 0.0, self.hop
-        if self.augment and self.key_shift_range > 0 and random.random() < self.key_shift_prob:
-            key_shift = random.uniform(-self.key_shift_range, self.key_shift_range)
-        if self.augment and self.stretch_prob > 0 and random.random() < self.stretch_prob:
-            low, high = self.stretch_range
-            hop = int(round(self.hop * low * (high / low) ** random.random()))
+        if not self.raw_audio:
+            if self.augment and self.key_shift_range > 0 and random.random() < self.key_shift_prob:
+                key_shift = random.uniform(-self.key_shift_range, self.key_shift_range)
+            if self.augment and self.stretch_prob > 0 and random.random() < self.stretch_prob:
+                low, high = self.stretch_range
+                hop = int(round(self.hop * low * (high / low) ** random.random()))
         item = self.features(audio, source_f0, content, sid, key_shift, hop)
-        frames = item.mel.shape[-1]
+        frames = item.f0.shape[0]
         length = min(frames, self.segment_frames)
         start = random.randint(0, frames - length) if self.augment else 0
         stop = start + length
+        mel = item.mel[start * hop : stop * hop] if self.raw_audio else item.mel[:, start:stop]
         return item._replace(
-            mel=item.mel[:, start:stop], content=item.content[start:stop], f0=item.f0[start:stop],
+            mel=mel, content=item.content[start:stop], f0=item.f0[start:stop],
             energy=item.energy[start:stop], breathiness=item.breathiness[start:stop],
             tension=item.tension[start:stop],
         )
@@ -473,9 +489,12 @@ class RectifiedDataset(Dataset):
         content = to_mel_rate(content, frames, self.sample_rate, hop)
         own_f0 = f0_to_mel_rate(source_f0, frames, self.sample_rate, hop)
         f0 = own_f0 * 2.0 ** (key_shift / 12.0)
-        with torch.no_grad():
-            mel = self.mel(audio.unsqueeze(0), key_shift, hop)[0, :, :frames]
-        mel = self._with_contrast(mel, audio, own_f0, hop, 2.0 ** (key_shift / 12.0))
+        if self.raw_audio:
+            mel = audio
+        else:
+            with torch.no_grad():
+                mel = self.mel(audio.unsqueeze(0), key_shift, hop)[0, :, :frames]
+            mel = self._with_contrast(mel, audio, own_f0, hop, 2.0 ** (key_shift / 12.0))
         return FlowItem(
             mel=mel, content=content, f0=f0,
             energy=self._energy(audio.unsqueeze(0), frames, hop)[0],
@@ -535,10 +554,13 @@ class RectifiedDataset(Dataset):
                 tag="[REFERENCE]",
             )
             return None
-        content = upsample_content(
-            torch.from_numpy(features.astype(np.float32)), self.data["content_interpolation"]
-        )
         f0 = torch.from_numpy(np.load(f0_path).astype(np.float32))
+        factor = 1 if abs(features.shape[0] - f0.shape[0]) < abs(features.shape[0] * 2 - f0.shape[0]) else 2
+        content = upsample_content(
+            torch.from_numpy(features.astype(np.float32)),
+            self.data["content_interpolation"],
+            factor=factor,
+        )
         audio = torch.from_numpy(load_audio(audio_path, self.sample_rate).astype(np.float32))
         info("Using custom reference input from 'logs/reference/'.", tag="[REFERENCE]")
         return self._reference_item(audio, content, f0, 0, folder)
@@ -569,6 +591,7 @@ class RectifiedDataset(Dataset):
         content = upsample_content(
             torch.from_numpy(np.load(content_path, allow_pickle=False).astype(np.float32)),
             self.data["content_interpolation"],
+            factor=self.content_upsample,
         )
         max_frames = int(max_seconds * self.sample_rate) // self.hop
         return self._reference_item(audio, content, f0, sid, wav_path, max_frames)
@@ -592,6 +615,33 @@ class RectifiedDataset(Dataset):
                         clips.append(clip)
         return clips
 
+    def speaker_reference_audio(self, sid: int, exclude_path: str = "", max_seconds: float = 6.0):
+        """Return a clean ``[1, samples]`` audio clip from speaker ``sid``
+        (different from ``exclude_path`` when possible) for v3 in-context
+        preview prompting, or None when no suitable clip exists."""
+        exclude = os.path.abspath(exclude_path) if exclude_path else ""
+        candidates = [
+            entry[0] for entry in self.entries
+            if int(entry[4]) == int(sid) and "mute" not in os.path.basename(entry[0])
+        ]
+        candidates.sort()
+        fallback = None
+        for wav_path in candidates:
+            is_excluded = bool(exclude and os.path.abspath(wav_path) == exclude)
+            audio = self._audio(wav_path)
+            if audio.shape[0] < 2 * self.sample_rate:
+                continue
+            max_frames = int(max_seconds * self.sample_rate) // self.hop
+            frames = min(audio.shape[0] // self.hop, max_frames)
+            if frames <= 0:
+                continue
+            clip = audio[: frames * self.hop].unsqueeze(0)
+            if not is_excluded:
+                return clip
+            if fallback is None:
+                fallback = clip
+        return fallback
+
 
 def collate_vocoder(batch):
     mel, f0, audio = zip(*batch)
@@ -599,12 +649,19 @@ def collate_vocoder(batch):
 
 
 def collate_flow(batch, frames=None, multiple=1):
-    """``FlowItem``s -> the mel [B, n_mels, T] and its ``Conditioning``, padded
-    to ``frames``, or to the longest item rounded up to a ``multiple``. A
-    fixed length keeps every batch one shape for ``torch.compile``."""
-    frames = frames or -(-max(item.mel.shape[-1] for item in batch) // multiple) * multiple
+    """``FlowItem``s -> the mel [B, n_mels, T] (or raw audio [B, T * hop] for
+    on-the-fly latent encoding) and its ``Conditioning``, padded to ``frames``,
+    or to the longest item rounded up to a ``multiple``. A fixed length keeps
+    every batch one shape for ``torch.compile``."""
+    raw_audio = batch[0].mel.dim() == 1
+    lengths = [item.f0.shape[0] for item in batch]
+    frames = frames or -(-max(lengths) // multiple) * multiple
     size = len(batch)
-    mel = torch.zeros(size, batch[0].mel.shape[0], frames)
+    if raw_audio:
+        hop = batch[0].mel.shape[0] // max(1, lengths[0])
+        mel = torch.zeros(size, frames * hop, dtype=batch[0].mel.dtype)
+    else:
+        mel = torch.zeros(size, batch[0].mel.shape[0], frames)
     # Padding reads as silence: no pitch, the energy floor, fully aperiodic.
     inputs = Conditioning(
         content=torch.zeros(size, frames, batch[0].content.shape[-1]),
@@ -618,8 +675,11 @@ def collate_flow(batch, frames=None, multiple=1):
         tension=torch.zeros(size, frames),
     )
     for i, item in enumerate(batch):
-        n = item.mel.shape[-1]
-        mel[i, :, :n] = item.mel
+        n = lengths[i]
+        if raw_audio:
+            mel[i, : item.mel.shape[0]] = item.mel
+        else:
+            mel[i, :, :n] = item.mel
         inputs.content[i, :n] = item.content
         inputs.f0[i, :n] = item.f0
         inputs.energy[i, :n] = item.energy
@@ -630,10 +690,14 @@ def collate_flow(batch, frames=None, multiple=1):
 
 
 def _pretrained_exports(kind: str) -> list:
-    """``kind`` exports in ``PRETRAINED_DIR``: ``*_<kind>_<suffix>.pth``, or a
-    download named plainly ``*_<kind>.pth``."""
-    return (glob.glob(os.path.join(PRETRAINED_DIR, f"*_{kind}_*.pth"))
-            + glob.glob(os.path.join(PRETRAINED_DIR, f"*_{kind}.pth")))
+    """``kind`` exports in ``PRETRAINED_DIR``: ``*_<kind>_<suffix>.pth``,
+    ``<kind>_*.pth``, or a download named plainly ``*_<kind>.pth``."""
+    found = (
+        glob.glob(os.path.join(PRETRAINED_DIR, f"*_{kind}_*.pth"))
+        + glob.glob(os.path.join(PRETRAINED_DIR, f"{kind}_*.pth"))
+        + glob.glob(os.path.join(PRETRAINED_DIR, f"*_{kind}.pth"))
+    )
+    return sorted(set(found))
 
 
 def _vocoder_files(pattern: str) -> list:
@@ -712,7 +776,7 @@ def list_pretrained(kind: str) -> list:
     patterns = {
         "vocoder_g": ["G_*.pth", "*_vocoder_*.pth", "*_vocoder.pth"],
         "vocoder_d": ["D_*.pth"],
-        "flow": ["F_*.pth", "*_flow_*.pth", "*_flow.pth"],
+        "flow": ["F_*.pth", "*_flow_*.pth", "flow_*.pth", "*_flow.pth"],
     }[kind]
     folder = "flow" if kind == "flow" else "vocoder*"
     shared = PRETRAINED_DIR if kind == "flow" else VOCODER_DIR
@@ -722,7 +786,7 @@ def list_pretrained(kind: str) -> list:
         if not pattern.endswith(("G_*.pth", "D_*.pth", "F_*.pth")):
             found += glob.glob(os.path.join(shared, pattern))
     custom = list_custom_pretraineds({"vocoder_g": "G", "vocoder_d": "D", "flow": "F"}[kind])
-    return sorted(relative(path) for path in found) + custom
+    return sorted({relative(path) for path in found}) + custom
 
 
 def amp_setup(precision: str, device: torch.device, tag: str):
@@ -757,13 +821,13 @@ def precision_label(amp_dtype) -> str:
 def _renders(path: str, data: dict) -> bool:
     """Whether ``path`` is a rectified vocoder export that renders the mel of
     ``data``, read without loading its weights."""
-    from rvc.rectified.vocoder import EXPORT_ARCHITECTURES, mel_mismatch
+    from rvc.rectified.vocoder import EXPORT_ARCHITECTURES, mel_mismatch, vocoder_data_for
 
     try:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
         return (
             checkpoint.get("kind") == "rectified_vocoder" and checkpoint.get("architecture") in EXPORT_ARCHITECTURES
-            and mel_mismatch(data, checkpoint["config"]["data"]) is None
+            and mel_mismatch(data, vocoder_data_for(checkpoint, data)) is None
         )
     except Exception:
         return False
