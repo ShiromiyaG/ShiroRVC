@@ -38,12 +38,13 @@ SOVITS_DEFAULT_VOCODER = "pc_nsf_hifigan_44.1k_hop512_128bin_vocoder.pth"
 TEMPLATE_DIR = Path(__file__).resolve().parent / "configs_template"
 
 SPEECH_ENCODERS = ("vec768l12_tta2x", "vec768l12")
+INFER_SPEECH_ENCODERS = ("auto", *SPEECH_ENCODERS)
 DEFAULT_SPEECH_ENCODER = "vec768l12_tta2x"
 ENCODER_DIMS = {
     "vec768l12_tta2x": 768,
     "vec768l12": 768,
 }
-F0_PREDICTORS = ("rmvpe", "fcpe", "crepe", "crepe-tiny", "swiftf0", "hybrid")
+F0_PREDICTORS = ("rmvpe", "fcpe", "crepe", "crepe-tiny", "swiftf0", "hspe", "hybrid")
 DIFFUSION_SAMPLERS = ("dpm-solver++", "dpm-solver", "ddim", "pndm", "unipc")
 UNIT_INTERPOLATE_MODES = ("nearest", "left", "linear")
 DEFAULT_SAMPLE_RATE = 44100

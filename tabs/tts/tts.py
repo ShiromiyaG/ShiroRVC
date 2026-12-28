@@ -282,6 +282,7 @@ def tts_tab(tab=None):
                     "rmvpe",
                     "fcpe",
                     "swiftf0",
+                    "hspe",
                     "hybrid",
                 ],
                 value="rmvpe",

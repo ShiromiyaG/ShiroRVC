@@ -361,6 +361,14 @@ class MainWindow(QMainWindow):
             # Pay the torch import now, while the user is still reading the
             # first screen, rather than on their first conversion.
             self.engine.call("warmup", {}, on_error=lambda _error: None)
+        if not (paths.ROOT / "rvc" / "models" / "predictors" / "hspe_offline.onnx").is_file():
+            self.engine.call(
+                "prerequisites",
+                {"pretraineds_hifigan": False, "models": True, "exe": False},
+                on_error=lambda error: self.console.append_notice(
+                    _("Could not download missing models: {error}").format(error=error)
+                ),
+            )
 
     def _on_gpu_info(self, data: dict) -> None:
         devices = data.get("devices", [])

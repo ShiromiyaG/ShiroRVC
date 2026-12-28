@@ -445,6 +445,10 @@ def extract_features(
             from rvc.lib.predictors.swiftf0 import ensure_swiftf0_model
 
             ensure_swiftf0_model(os.path.join("rvc", "models", "predictors", "swift.onnx"))
+        elif f0_predictor == "hspe":
+            from rvc.lib.predictors.hspe import ensure_hspe_model
+
+            ensure_hspe_model(os.path.join("rvc", "models", "predictors", "hspe_offline.onnx"))
         t0 = time.time()
         if len(devices) == 1:
             _extract_f0_worker(

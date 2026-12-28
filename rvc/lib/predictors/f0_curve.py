@@ -85,6 +85,11 @@ class F0Extractor:
                 output_interp_target_length=f0_target_length,
             )
             f0 = f0.squeeze().cpu().numpy()
+        elif method == "hspe":
+            from rvc.lib.predictors.f0 import HSPE
+
+            model_hspe = HSPE(device=config.device, sample_rate=16000, hop_size=160)
+            f0 = model_hspe.get_f0(self.wav16k, f0_min=self.f0_min, f0_max=self.f0_max)
         else:
             raise ValueError(f"Unknown method: {self.method}")
         return self.hz_to_cents(f0, librosa.midi_to_hz(0))

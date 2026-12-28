@@ -364,7 +364,13 @@ def test_sovits_gan_and_diffusion_train_and_all_infer_modes(tmp_path, monkeypatc
             n = max(4, len(wav) // hop)
             return np.full(n, 220.0, dtype=np.float32), np.ones(n, dtype=np.float32)
 
-    monkeypatch.setattr("rvc.sovits.infer.get_speech_encoder", lambda *a, **kw: _DummyEncoder())
+    seen_encoders = []
+
+    def _capture_encoder(name, *a, **kw):
+        seen_encoders.append(name)
+        return _DummyEncoder()
+
+    monkeypatch.setattr("rvc.sovits.infer.get_speech_encoder", _capture_encoder)
     monkeypatch.setattr("rvc.sovits.infer.get_f0_predictor", lambda *a, **kw: _DummyF0())
 
     # Remove external config.json and config.yaml to verify embedded configs work standalone!
@@ -403,6 +409,19 @@ def test_sovits_gan_and_diffusion_train_and_all_infer_modes(tmp_path, monkeypatc
         assert written is not None and Path(written).is_file()
         audio, out_sr = sf.read(written)
         assert out_sr == sr and len(audio) > 0 and np.isfinite(audio).all()
+    assert seen_encoders[-1] == "vec768l12"
+    # Explicit speech_encoder override at inference time
+    out_override = tmp_path / "out_override.wav"
+    written_ov = conv.convert(
+        input_path=str(in_wav),
+        output_path=str(out_override),
+        model_path=str(gan_ckpt),
+        speaker="alice",
+        speech_encoder="vec768l12_tta2x",
+        mode="gan",
+    )
+    assert written_ov is not None and Path(written_ov).is_file()
+    assert seen_encoders[-1] == "vec768l12_tta2x"
     conv.unload()
 
 
@@ -429,6 +448,12 @@ def test_sovits_gradio_and_qt_views_construct():
     assert not hasattr(page, "diff_config")
     assert page.speech_encoder.text() == "vec768l12_tta2x"
     assert [page.speech_encoder.combo.itemText(i) for i in range(page.speech_encoder.combo.count())] == [
+        "vec768l12_tta2x",
+        "vec768l12",
+    ]
+    assert page.infer_speech_encoder.text() == "auto"
+    assert [page.infer_speech_encoder.combo.itemText(i) for i in range(page.infer_speech_encoder.combo.count())] == [
+        "auto",
         "vec768l12_tta2x",
         "vec768l12",
     ]

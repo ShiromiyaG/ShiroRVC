@@ -290,6 +290,31 @@ class SwiftF0:
         return f0
 
 
+class HSPE:
+    def __init__(self, device, sample_rate=16000, hop_size=160, model_name="hspe_offline.onnx"):
+        from rvc.lib.predictors.hspe import HSPEPredictor
+
+        self.device = device
+        self.sample_rate = sample_rate
+        self.hop_size = hop_size
+        self.model = HSPEPredictor(
+            os.path.join("rvc", "models", "predictors", model_name),
+            device=str(device),
+        )
+
+    def get_f0_with_conf(self, x, f0_min=50.0, f0_max=2000.0, p_len=None, threshold=0.5):
+        if torch.is_tensor(x):
+            x = x.detach().cpu().numpy()
+        wav = np.asarray(x, dtype=np.float32)
+        if p_len is None:
+            p_len = wav.shape[0] // self.hop_size + 1
+        return self.model.infer_100hz(wav, int(p_len), f0_min=f0_min, f0_max=f0_max, threshold=threshold)
+
+    def get_f0(self, x, f0_min=50.0, f0_max=2000.0, p_len=None, threshold=0.5):
+        f0, _ = self.get_f0_with_conf(x, f0_min=f0_min, f0_max=f0_max, p_len=p_len, threshold=threshold)
+        return f0
+
+
 class HybridF0:
     def __init__(self, device, sample_rate=16000, hop_size=160, high_register=None):
         self.device = device

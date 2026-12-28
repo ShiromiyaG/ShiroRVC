@@ -17,7 +17,7 @@ from ..i18n import _
 # Kept in sync with core.py's click choices.  These are small closed sets that
 # the backend validates anyway, so mirroring them costs nothing and keeps the
 # GUI's first paint free of backend imports.
-F0_METHODS = ["rmvpe", "crepe", "crepe-tiny", "fcpe", "swiftf0", "hybrid"]
+F0_METHODS = ["rmvpe", "crepe", "crepe-tiny", "fcpe", "swiftf0", "hspe", "hybrid"]
 EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
 TRAINING_EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
 EXPORT_FORMATS = ["WAV", "MP3", "FLAC", "OGG", "M4A"]
@@ -140,6 +140,7 @@ RECTIFIED_DEFAULT_SAMPLE_RATE = 44100
 
 #: Mirror rvc.sovits.common (pure constants, no torch).
 SOVITS_ENCODERS = ["vec768l12_tta2x", "vec768l12"]
+SOVITS_INFER_ENCODERS = ["auto", *SOVITS_ENCODERS]
 SOVITS_DIFF_SAMPLERS = ["dpm-solver++", "dpm-solver", "ddim", "pndm", "unipc"]
 SOVITS_INFER_MODES = ["gan", "shallow_diffusion", "only_diffusion"]
 

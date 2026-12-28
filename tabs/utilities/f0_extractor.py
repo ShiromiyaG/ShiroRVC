@@ -44,7 +44,7 @@ def f0_extractor_tab():
     f0_method = gr.Radio(
         label=_("Pitch extraction algorithm"),
         info=_("Pitch / f0 estimation algorithm used in extraction."),
-        choices=["crepe", "rmvpe", "fcpe"],
+        choices=["crepe", "rmvpe", "fcpe", "hspe"],
         value="rmvpe",
     )
     button = gr.Button(_("Extract F0 Curve"))

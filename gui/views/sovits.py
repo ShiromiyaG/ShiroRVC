@@ -168,6 +168,7 @@ class SoVitsPage(Page):
     def _build_inference_settings(self, card: Card) -> None:
         self.pitch = SliderSpin(-24, 24, 1, decimals=0, value=0)
         self.f0_method = _combo(catalog.F0_METHODS, "rmvpe")
+        self.infer_speech_encoder = _combo(catalog.SOVITS_INFER_ENCODERS, "auto")
         self.k_step = SliderSpin(10, 1000, 10, decimals=0, value=100)
         self.diff_speedup = SliderSpin(1, 100, 1, decimals=0, value=10)
         self.diff_method = _combo(catalog.SOVITS_DIFF_SAMPLERS, "dpm-solver++")
@@ -176,6 +177,13 @@ class SoVitsPage(Page):
         card.add(Field(_("Pitch (semitones)"), self.pitch, _("12 = one octave up, -12 = one octave down.")))
         card.add_row(
             Field(_("F0 predictor"), self.f0_method, _("rmvpe is the recommended default.")),
+            Field(
+                _("Embedder model"),
+                self.infer_speech_encoder,
+                _("auto follows the checkpoint; vec768l12_tta2x uses 100 Hz 2x TTA ContentVec."),
+            ),
+        )
+        card.add_row(
             Field(_("Shallow diffusion k_step"), self.k_step, _("Higher relies more on the diffusion model.")),
             Field(_("Diffusion speedup"), self.diff_speedup, _("Sampling acceleration factor.")),
         )
@@ -335,6 +343,7 @@ class SoVitsPage(Page):
             "speaker": self.speaker.text(),
             "pitch": int(self.pitch.value()),
             "f0_method": self.f0_method.text(),
+            "speech_encoder": self.infer_speech_encoder.text(),
             "mode": mode,
             "diffusion_model_path": diff_path,
             "diffusion_config_path": "",

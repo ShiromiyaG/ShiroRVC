@@ -7,6 +7,7 @@ from rvc.lib.terminal import progress_handle, progress_task
 
 RESOURCE_BASE = "https://huggingface.co/shiromiya/ShiroRVC-Resources/resolve/main"
 FIREREDVAD_BASE = "https://huggingface.co/FireRedTeam/FireRedVAD/resolve/main/VAD"
+HSPE_BASE = "https://huggingface.co/IAHispano/HSPE/resolve/main"
 url_base = RESOURCE_BASE
 
 pretraineds_hifigan_list = [
@@ -88,6 +89,8 @@ models_list = [
     # the default path.  ``fcpe_ddsp.pt`` used to carry an override pointing at
     # ``f0_predictors/``, which does not exist and 404'd on every run.
     ("predictors/", ["rmvpe.pt", "fcpe_ddsp.pt"]),
+    # HSPE offline flagship pitch estimator, pulled straight from upstream.
+    ("predictors/", ["hspe_offline.onnx"], HSPE_BASE),
     # FireRedVAD, for the "New Automatic" cutter.  Pulled straight from the
     # upstream repo rather than mirrored: it is Apache-2.0 and 2.3 MB, so there
     # is nothing to gain by copying it and a stale mirror to lose.

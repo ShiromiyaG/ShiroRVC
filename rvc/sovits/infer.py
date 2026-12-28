@@ -465,6 +465,7 @@ class SoVitsConverter:
         speaker: str = "",
         pitch: int = 0,
         f0_method: str = "rmvpe",
+        speech_encoder: str = "",
         mode: str = "gan",
         diffusion_model_path: str = "",
         diffusion_config_path: str = "",
@@ -512,6 +513,10 @@ class SoVitsConverter:
                 unit_mode = str(getattr(self.hps.data, "unit_interpolate_mode", "nearest") or "nearest")
                 vol_embedding = bool(getattr(self.hps.model, "vol_embedding", False))
 
+            override_enc = (speech_encoder or "").strip()
+            if override_enc and override_enc.lower() != "auto":
+                speech_enc_name = override_enc
+
             self._load_encoder(speech_enc_name)
             if float(cluster_infer_ratio) > 0 and cluster_model_path:
                 self._load_retrieval(cluster_model_path, bool(feature_retrieval))
@@ -525,6 +530,7 @@ class SoVitsConverter:
                     ("GAN Model", os.path.basename(model_path) if not only_diffusion else "disabled"),
                     ("Diffusion", os.path.basename(diffusion_model_path) if (shallow_diffusion or only_diffusion) else "off"),
                     ("Speaker", f"{speaker_name} (id={speaker_id})"),
+                    ("Embedder", speech_enc_name),
                     ("Pitch", f"{int(pitch):+d} st, {f0_method}" + (" (auto F0)" if auto_predict_f0 else "")),
                     ("Diffusion cfg", f"{diff_method}, speedup={diff_speedup}, k_step={k_step}" if (shallow_diffusion or only_diffusion) else "n/a"),
                     ("Retrieval", f"{os.path.basename(cluster_model_path)} ({cluster_infer_ratio:g})" if cluster_infer_ratio > 0 and cluster_model_path else "off"),

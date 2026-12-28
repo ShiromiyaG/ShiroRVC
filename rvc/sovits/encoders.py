@@ -80,7 +80,7 @@ class ShiroF0Predictor:
 
     def _get_predictor(self):
         if self._predictor is None:
-            from rvc.lib.predictors.f0 import CREPE, FCPE, HybridF0, RMVPE, SwiftF0
+            from rvc.lib.predictors.f0 import CREPE, FCPE, HSPE, HybridF0, RMVPE, SwiftF0
 
             m = self.name.lower()
             if m == "rmvpe":
@@ -93,11 +93,13 @@ class ShiroF0Predictor:
                 self._predictor = CREPE(device=self.device, sample_rate=16000, hop_size=160)
             elif m == "swiftf0":
                 self._predictor = SwiftF0(device=self.device, sample_rate=16000, hop_size=160)
+            elif m == "hspe":
+                self._predictor = HSPE(device=self.device, sample_rate=16000, hop_size=160)
             elif m == "hybrid":
                 self._predictor = HybridF0(device=self.device, sample_rate=16000, hop_size=160)
             else:
                 raise ValueError(
-                    f"Unsupported F0 predictor {self.name!r}. Supported: rmvpe, fcpe, crepe, crepe-tiny, swiftf0, hybrid."
+                    f"Unsupported F0 predictor {self.name!r}. Supported: rmvpe, fcpe, crepe, crepe-tiny, swiftf0, hspe, hybrid."
                 )
         return self._predictor
 
@@ -124,6 +126,8 @@ class ShiroF0Predictor:
         elif m == "fcpe":
             f0_16k = pred.get_f0(wav16k, p_len=p_len_16k)
         elif m == "swiftf0":
+            f0_16k = pred.get_f0(wav16k, p_len=p_len_16k)
+        elif m == "hspe":
             f0_16k = pred.get_f0(wav16k, p_len=p_len_16k)
         elif m == "hybrid":
             f0_16k = pred.get_f0(wav16k, p_len=p_len_16k, filter_radius=self.threshold)

@@ -141,7 +141,7 @@ def inference_options(overrides: dict | None = None) -> list:
         ),
         click.option(
             "--f0_method",
-            type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]),
+            type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hspe", "hybrid"]),
             default='rmvpe',
             show_default=True,
             help="Choose the pitch extraction algorithm for the conversion. 'rmvpe' is the default and generally recommended.",
@@ -418,7 +418,7 @@ _EXTRACT_HEAD = [
     click.option("--model_name", type=str, required=True, help="Name of the model."),
     click.option(
         "--f0_method",
-        type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]),
+        type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hspe", "hybrid"]),
         default='rmvpe',
         show_default=True,
         help="Pitch extraction method to use.",
@@ -724,7 +724,7 @@ RECTIFIED_INFER_OWN = [
     click.option("--index_path", type=str, default="", help="Optional RVC index over the voice model's training features."),
     click.option("--sid", type=int, default=0, show_default=True, help="Speaker ID for multi-speaker models."),
     click.option("--pitch", type=click.IntRange(-24, 24), default=0, show_default=True, help="Pitch shift in semitones."),
-    click.option("--f0_method", type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid"]), default="rmvpe", show_default=True, help="Pitch extraction algorithm."),
+    click.option("--f0_method", type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hspe", "hybrid"]), default="rmvpe", show_default=True, help="Pitch extraction algorithm."),
     click.option("--f0_autotune", type=click.BOOL, default=False, show_default=True, help="Apply autotune."),
     click.option("--f0_autotune_strength", type=click.FloatRange(0, 1), default=1.0, show_default=True, help="Higher values snap pitch to the chromatic grid."),
     click.option("--f0_median", type=click.IntRange(0, 10), default=0, show_default=True, help="Median over this many 10 ms frames either side of each voiced frame. 0 turns it off."),

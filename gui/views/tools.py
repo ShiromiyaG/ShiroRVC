@@ -363,7 +363,7 @@ class ToolsPage(Page):
             _("Needed to fine-tune rather than train from scratch (includes so-vits-svc 4.1 G_0, D_0 and Diffusion model_0)."),
             checked=True,
         )
-        self.pre_models = Toggle(_("Embedders and pitch models"), _("contentvec, RMVPE, FCPE."), checked=True)
+        self.pre_models = Toggle(_("Embedders and pitch models"), _("contentvec, RMVPE, FCPE, HSPE."), checked=True)
         self.pre_exe = Toggle(_("ffmpeg and ffprobe"), "", checked=True)
         card.add(self.pre_pretrained, self.pre_models, self.pre_exe)
 

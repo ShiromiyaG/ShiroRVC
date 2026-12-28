@@ -26,6 +26,7 @@ from rvc.sovits.common import (
     DEFAULT_SPEECH_ENCODER,
     DIFFUSION_SAMPLERS,
     F0_PREDICTORS,
+    INFER_SPEECH_ENCODERS,
     SPEECH_ENCODERS,
     default_nsf_hifigan_path,
     guess_diffusion_for,
@@ -150,6 +151,17 @@ def sovits_inference_tab():
                     label=_("F0 Predictor"),
                     choices=list(F0_PREDICTORS),
                     value="rmvpe",
+                    interactive=True,
+                )
+            with gr.Row():
+                infer_speech_encoder = gr.Radio(
+                    label=_("Embedder Model"),
+                    info=_(
+                        "auto uses the encoder stored in the checkpoint; vec768l12_tta2x runs 2x TTA "
+                        "ContentVec at 100 Hz; vec768l12 runs standard 50 Hz ContentVec."
+                    ),
+                    choices=list(INFER_SPEECH_ENCODERS),
+                    value="auto",
                     interactive=True,
                 )
             with gr.Row():
@@ -284,7 +296,7 @@ def sovits_inference_tab():
 
     def convert(
         audio_in, out_path, m_mode, g_model, d_model, spk,
-        p_shift, f0_m, auto_f0, n_scale, loud_adj, k_s, d_speed, d_meth,
+        p_shift, f0_m, sp_enc, auto_f0, n_scale, loud_adj, k_s, d_speed, d_meth,
         sec_enc, enh, enh_key, ret_file, ret_ratio, feat_ret, sp_aud, s_gate, exp_fmt,
     ):
         if not audio_in:
@@ -305,6 +317,7 @@ def sovits_inference_tab():
             speaker=spk or "",
             pitch=p_shift,
             f0_method=f0_m,
+            speech_encoder=sp_enc or "auto",
             mode=m_mode,
             diffusion_model_path=d_model or "",
             diffusion_config_path="",
@@ -364,7 +377,7 @@ def sovits_inference_tab():
         fn=convert,
         inputs=[
             audio, output_path, mode, gan_model, diff_model, speaker,
-            pitch, f0_method, auto_predict_f0, noice_scale, loudness_adj, k_step, diff_speedup,
+            pitch, f0_method, infer_speech_encoder, auto_predict_f0, noice_scale, loudness_adj, k_step, diff_speedup,
             diff_method, second_encoding, nsf_enhance, enhancer_key, cluster_file, cluster_ratio,
             feature_retrieval, split_audio, silence_gate_db, export_format,
         ],

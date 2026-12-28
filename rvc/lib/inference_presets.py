@@ -20,7 +20,7 @@ import json
 import math
 import os
 
-F0_METHODS = ("crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hybrid")
+F0_METHODS = ("crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hspe", "hybrid")
 EMBEDDER_MODELS = ("contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x")
 EXPORT_FORMATS = ("WAV", "MP3", "FLAC", "OGG", "M4A")
 

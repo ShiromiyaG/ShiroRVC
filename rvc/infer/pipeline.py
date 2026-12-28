@@ -17,7 +17,7 @@ from rvc.lib.terminal import (
 
 install_rich_print()
 
-from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE, SwiftF0, HybridF0
+from rvc.lib.predictors.f0 import CREPE, RMVPE, FCPE, SwiftF0, HSPE, HybridF0
 from rvc.lib.utils import extract_features
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.algorithm.energy import frame_energy
@@ -342,6 +342,10 @@ class Pipeline:
             model = SwiftF0(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.window
             )
+        elif f0_method == "hspe":
+            model = HSPE(
+                device=self.device, sample_rate=self.sample_rate, hop_size=self.window
+            )
         elif f0_method == "hybrid":
             model = HybridF0(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.window
@@ -380,6 +384,8 @@ class Pipeline:
             f0 = model.get_f0(x, p_len, filter_radius=0.006, test_time_augmentation=True)
         elif f0_method == "swiftf0":
             f0 = model.get_f0(x, self.f0_min, self.f0_max, p_len)
+        elif f0_method == "hspe":
+            f0 = model.get_f0(x, self.f0_min, 2000.0, p_len)
         elif f0_method == "hybrid":
             f0 = model.get_f0(x, self.f0_min, self.f0_max, p_len, filter_radius=0.03)
         if f0_autotune is True:

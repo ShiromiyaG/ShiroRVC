@@ -1111,6 +1111,7 @@ def run_sovits_infer_script(
     speaker: str = "",
     pitch: int = 0,
     f0_method: str = "rmvpe",
+    speech_encoder: str = "",
     mode: str = "gan",
     diffusion_model_path: str = "",
     diffusion_config_path: str = "",
@@ -1140,6 +1141,7 @@ def run_sovits_infer_script(
         speaker=speaker or "",
         pitch=int(pitch),
         f0_method=str(f0_method),
+        speech_encoder=str(speech_encoder or ""),
         mode=str(mode),
         diffusion_model_path=diffusion_model_path or "",
         diffusion_config_path=diffusion_config_path or "",
@@ -1475,6 +1477,7 @@ def sovits_train_diffusion(**kwargs):
 @click.option("--speaker", default="")
 @click.option("--pitch", type=int, default=0, show_default=True)
 @click.option("--f0_method", default="rmvpe", show_default=True)
+@click.option("--speech_encoder", type=click.Choice(["auto", "vec768l12_tta2x", "vec768l12"]), default="auto", show_default=True)
 @click.option("--mode", type=click.Choice(["gan", "shallow_diffusion", "only_diffusion"]), default="gan", show_default=True)
 @click.option("--diffusion_model_path", default="")
 @click.option("--diffusion_config_path", default="")
