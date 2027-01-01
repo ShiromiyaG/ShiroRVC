@@ -40,7 +40,9 @@ _console_stream: Any = None
 _rich_handler: logging.Handler | None = None
 _rich_print_installed = False
 _builtin_print = builtins.print
-DEFAULT_CPU_THREADS = max(1, min(4, cpu_count()))
+# Conservative default (2) avoids random-I/O thrashing on HDDs and DRAM-less SSDs;
+# users on NVMe drives with DRAM can still raise the slider up to cpu_count().
+DEFAULT_CPU_THREADS = max(1, min(2, cpu_count()))
 
 #: Severity of the ``[TAG]`` prefixes the codebase already prints, so an
 #: existing ``print("[WARNING] ...")`` picks up the right colour without the

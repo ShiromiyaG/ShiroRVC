@@ -73,6 +73,9 @@ class _ATanGLU(torch.autograd.Function):
 
 
 def atan_glu(x: torch.Tensor) -> torch.Tensor:
+    if torch.compiler.is_compiling():
+        out, gate = x.chunk(2, dim=-1)
+        return out * torch.atan(gate)
     if _flow_triton is not None and x.is_cuda and x.shape[-1] % 2 == 0:
         return _flow_triton.atan_glu(x)
     out, gate = x.chunk(2, dim=-1)

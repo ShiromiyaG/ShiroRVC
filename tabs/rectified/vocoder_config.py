@@ -32,7 +32,7 @@ def vocoder_config_tab(model_name, tab):
     )
     architecture = gr.Dropdown(
         label=_("Architecture"),
-        info=_("ChouwaGAN, SiFi-GAN, Wavehax, Nagi, Nagi 2, Nagi-STFT, Nagi-STFT-VAE or Nagi-RF. Reset to defaults switches the experiment to the shipped recipe of the one "
+        info=_("ChouwaGAN, SiFi-GAN, Wavehax, Nagi, Nagi 2, Nagi-STFT, Nagi-STFT v2, Nagi-STFT-VAE or Nagi-RF. Reset to defaults switches the experiment to the shipped recipe of the one "
                "chosen here; each trains in its own vocoder_<architecture> folder."),
         choices=list(GENERATORS),
         interactive=True,

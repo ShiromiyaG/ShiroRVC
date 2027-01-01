@@ -269,7 +269,9 @@ def train_index(spk_name, root_dir):
     listdir_res = [os.path.join(exp_dir, f) for f in os.listdir(exp_dir) if f.endswith(".wav.soft.pt")]
     if not listdir_res:
         raise FileNotFoundError(f"No .wav.soft.pt files in {exp_dir}; run feature extraction first.")
-    npys = [torch.load(name, map_location="cpu", weights_only=False)[0].transpose(-1, -2).numpy() for name in sorted(listdir_res)]
+    from rvc.lib.feature_io import load_soft_tensor
+
+    npys = [load_soft_tensor(name)[0].transpose(-1, -2).numpy() for name in sorted(listdir_res)]
     big_npy = np.ascontiguousarray(np.concatenate(npys, 0), dtype=np.float32)
     big_npy_idx = np.arange(big_npy.shape[0])
     np.random.shuffle(big_npy_idx)

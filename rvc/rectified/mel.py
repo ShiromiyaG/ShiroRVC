@@ -85,16 +85,18 @@ def denormalize_mel(mel: torch.Tensor, data: dict) -> torch.Tensor:
     return mel * data["mel_std"] + data["mel_mean"]
 
 
-#: At full strength: how far the top band drops and the noise's spread, in
-#: normalised mel units.
+#: At full strength: how far the top band drops, the smooth spectral tilt, and
+#: the noise's spread, in normalised mel units.
 DEGRADE_HIGH_BAND = 0.5
+DEGRADE_TILT = 0.15
 DEGRADE_NOISE = 0.3
 
 
 def degrade_mel(mel: torch.Tensor, strength: float) -> torch.Tensor:
     """Normalised ``mel`` [batch, n_mels, frames] with the kinds of error a
     generated mel carries, so a vocoder trained on it tolerates them: blur
-    along time and along frequency, a duller top band and noise. Each is drawn
+    along time and along frequency, a duller top band, mild smooth spectral
+    tilt (as 1-2 step MeanFlow/Flow outputs exhibit) and noise. Each is drawn
     per item up to ``strength`` (0 to 1) of its full amount; half the items
     stay clean, which keeps the vocoder exact on a real mel.
     """
@@ -110,6 +112,10 @@ def degrade_mel(mel: torch.Tensor, strength: float) -> torch.Tensor:
     start = 0.3 + 0.6 * torch.rand(batch, 1, 1, device=mel.device)
     position = torch.linspace(0.0, 1.0, bands, device=mel.device).view(1, -1, 1)
     out = out - DEGRADE_HIGH_BAND * amount() * ((position - start) / (1.0 - start)).clamp(0.0, 1.0)
+    # Mild 2-mode smooth spectral tilt (low/mid/high balance drift from Flow/MeanFlow).
+    c1 = (torch.rand(batch, 1, 1, device=mel.device) * 2.0 - 1.0) * (DEGRADE_TILT * strength)
+    c2 = (torch.rand(batch, 1, 1, device=mel.device) * 2.0 - 1.0) * (0.5 * DEGRADE_TILT * strength)
+    out = out + c1 * torch.cos(torch.pi * position) + c2 * torch.cos(2.0 * torch.pi * position)
     out = out + DEGRADE_NOISE * amount() * torch.randn_like(out)
     clean = torch.rand(batch, 1, 1, device=mel.device) < 0.5
     return torch.where(clean, mel, out)

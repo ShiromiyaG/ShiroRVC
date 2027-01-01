@@ -345,7 +345,7 @@ def train_tab(tab=None):
                 dataset_format = gr.Radio(
                     label=_("Dataset Format"),
                     info=_(DATASET_FORMAT_INFO),
-                    choices=["WAV", "FLAC"],
+                    choices=["WAV", "FLAC", "FLAC16"],
                     value="WAV",
                     interactive=True,
                     key='dataset_format'
@@ -385,8 +385,8 @@ def train_tab(tab=None):
             cut_preprocess = gr.Radio(
                 label=_("Audio cutting"),
                 info=_(AUDIO_FILE_SLICING_INFO),
-                choices=["Skip", "Simple", "Automatic", "New Automatic"],
-                value="New Automatic",
+                choices=["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"],
+                value="Smart Automatic",
                 interactive=True,
                 key='cut_preprocess'
             )
@@ -464,7 +464,7 @@ def train_tab(tab=None):
             embedder_model = gr.Radio(
                 label=_("Embedder Model"),
                 info=_("Model used for speaker features."),
-                choices=["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"],
+                choices=["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x", "kotovec"],
                 value="contentvec_tta2x",
                 interactive=True,
                 key='embedder_model'
@@ -487,10 +487,12 @@ def train_tab(tab=None):
                 "fp16 puts a quantisation floor under every index vector while "
                 "inference queries with fp32 ones. fp32 doubles the feature "
                 "cache on disk (a 2 h dataset goes from roughly 550 MB to "
-                "1.1 GB); fp16 halves it. Either can be read back without "
+                "1.1 GB); fp16 halves it; int8 halves fp16 again using "
+                "per-channel symmetric quantization (~0.99995 cosine "
+                "similarity). Any of them can be read back without "
                 "re-extracting.")
             ),
-            choices=["fp32", "fp16"],
+            choices=["fp32", "fp16", "int8"],
             value="fp32",
             interactive=True,
             key="feature_precision",

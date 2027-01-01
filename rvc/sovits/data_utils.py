@@ -77,7 +77,9 @@ class TextAudioSpeakerLoader(torch.utils.data.Dataset):
         f0 = torch.FloatTensor(np.array(f0, dtype=float))
         uv = torch.FloatTensor(np.array(uv, dtype=float))
 
-        c = torch.load(filename + ".soft.pt", weights_only=False).float()
+        from rvc.lib.feature_io import load_soft_tensor
+
+        c = load_soft_tensor(filename + ".soft.pt")
         c = utils.repeat_expand_2d(c.squeeze(0), f0.shape[0], mode=self.unit_interpolate_mode)
         if self.vol_emb:
             volume_path = filename + ".vol.npy"

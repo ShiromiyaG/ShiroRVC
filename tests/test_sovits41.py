@@ -457,7 +457,7 @@ def test_sovits_gradio_and_qt_views_construct():
         "vec768l12_tta2x",
         "vec768l12",
     ]
-    assert page.cut_preprocess.text() == "New Automatic"
+    assert page.cut_preprocess.text() == "Smart Automatic"
     assert page.normalization.text() == "pre_peak_rvc"
     assert page.resampling.text() == "ffmpeg"
     assert page.feature_precision.text() == "fp32"

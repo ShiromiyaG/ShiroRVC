@@ -187,7 +187,11 @@ def _extract_embed_worker(
     else:
         raise ValueError(f"Unsupported speech encoder {speech_encoder!r}. Supported: vec768l12_tta2x, vec768l12.")
 
-    save_dtype = torch.float16 if str(feature_precision).lower() == "fp16" else torch.float32
+    from rvc.lib.feature_io import encode_soft_tensor
+
+    prec = str(feature_precision).lower()
+    if prec not in ("fp32", "fp16", "int8"):
+        prec = "fp32"
     model, do_normalize = load_embedder_model(embedder_key)
     model.tta2x = tta2x
     model = model.to(device).float().eval()
@@ -200,20 +204,19 @@ def _extract_embed_worker(
     groups = _pending_groups(files, lengths, done)
     write_queue: deque = deque()
 
-    def write_tensor(wav_path: str, out_path: str, tensor_1ct: torch.Tensor) -> None:
-        if torch.isfinite(tensor_1ct).all():
-            # ``tensor_1ct`` already owns a standalone single-clip storage (cloned)
-            # so torch.save never serialises the entire 16-clip batch buffer.
-            torch.save(tensor_1ct, out_path)
-        else:
-            warning(f"{wav_path} produced NaN embeddings; skipping.", tag=TAG)
+    def write_payload(wav_path: str, out_path: str, payload) -> None:
+        torch.save(payload, out_path)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as writer, progress_task(
         len(files), f"Features {device}", leave=True
     ) as (progress, task_id):
         def submit_feat(wav_path: str, out_path: str, feat_1ct: torch.Tensor) -> None:
-            standalone = feat_1ct.to(dtype=save_dtype).contiguous().clone()
-            write_queue.append(writer.submit(write_tensor, wav_path, out_path, standalone))
+            if not torch.isfinite(feat_1ct).all():
+                warning(f"{wav_path} produced NaN embeddings; skipping.", tag=TAG)
+                return
+            # ``encode_soft_tensor`` clones so torch.save never serialises a whole batch buffer.
+            payload = encode_soft_tensor(feat_1ct, prec)
+            write_queue.append(writer.submit(write_payload, wav_path, out_path, payload))
             _drain_writes(write_queue, _WRITE_QUEUE_MAX)
 
         def one(item, audio=None):
@@ -224,14 +227,14 @@ def _extract_embed_worker(
             feats = torch.from_numpy(arr).to(device).float().view(1, -1)
             with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                 out = rvc_extract_features(model, feats, version, do_normalize=do_normalize)
-            submit_feat(wav_path, out_path, out.transpose(1, 2).to(dtype=save_dtype).cpu())
+            submit_feat(wav_path, out_path, out.transpose(1, 2).float().cpu())
 
         def batch_run(group, audio):
             try:
                 feats = torch.from_numpy(np.stack(audio)).to(device).float()
                 with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
                     out = rvc_extract_features(model, feats, version, do_normalize=do_normalize)
-                out = out.transpose(1, 2).to(dtype=save_dtype).cpu()
+                out = out.transpose(1, 2).float().cpu()
             except Exception as err:
                 print_error(f"Embedding batch failed on {device} ({err}); retrying one by one.", tag=TAG)
                 for item in group:

@@ -18,8 +18,8 @@ from ..i18n import _
 # the backend validates anyway, so mirroring them costs nothing and keeps the
 # GUI's first paint free of backend imports.
 F0_METHODS = ["rmvpe", "crepe", "crepe-tiny", "fcpe", "swiftf0", "hspe", "hybrid"]
-EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
-TRAINING_EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x"]
+EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x", "kotovec"]
+TRAINING_EMBEDDER_MODELS = ["contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x", "kotovec"]
 EXPORT_FORMATS = ["WAV", "MP3", "FLAC", "OGG", "M4A"]
 INDEX_ALGORITHMS = ["Auto", "Faiss", "KMeans"]
 #: How the index ranks neighbours.  "l2" is the default and is what upstream RVC
@@ -29,12 +29,12 @@ INDEX_ALGORITHMS = ["Auto", "Faiss", "KMeans"]
 INDEX_METRICS = ["l2", "cosine"]
 #: Storage dtype for the extracted embeddings.  Mirrors
 #: rvc.train.extract.extract.FEATURE_PRECISIONS.
-FEATURE_PRECISIONS = ["fp32", "fp16"]
+FEATURE_PRECISIONS = ["fp32", "fp16", "int8"]
 #: Mirrors rvc.train.messages.TORCH_COMPILE_MODES.
 TORCH_COMPILE_MODES = [
     "default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs",
 ]
-CUT_PREPROCESS = ["Skip", "Simple", "Automatic", "New Automatic"]
+CUT_PREPROCESS = ["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"]
 #: ``post_rms``, ``post_peak_rvc`` and ``post_loudness`` are gone from the
 #: list but not from the code: an experiment whose config names one re-runs
 #: unchanged.  All three level every *slice* independently, which flattens the
@@ -58,7 +58,7 @@ CUT_PREPROCESS = ["Skip", "Simple", "Automatic", "New Automatic"]
 #: well below the ceiling and is not a fault.
 NORMALIZATION_MODES = ["none", "post_peak", "pre_peak_rvc", "pre_loudness"]
 LOADING_RESAMPLING = ["ffmpeg", "librosa"]
-DATASET_FORMATS = ["WAV", "FLAC", "MP3", "OGG", "M4A"]
+DATASET_FORMATS = ["WAV", "FLAC", "FLAC16"]
 
 #: Starting values, copied from the Gradio tabs so the two interfaces produce
 #: the same output for an untouched form.  They are genuinely different per

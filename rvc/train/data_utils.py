@@ -8,6 +8,7 @@ from mel_processing import spectrogram_torch
 from utils import load_filepaths_and_text, load_wav_to_torch
 
 from rvc.lib.algorithm.commons import upsample_content
+from rvc.lib.feature_io import load_coarse_f0, load_feature_npy
 from rvc.lib.terminal import warning
 from rvc.train.extract.noise_mutes import is_mute_path
 
@@ -234,7 +235,7 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
         return (spec, wav, phone, pitch, pitchf, dv)
 
     def get_labels(self, phone, pitch, pitchf):
-        phone = np.load(phone, allow_pickle=False)
+        phone = load_feature_npy(phone)
         phone = upsample_content(
             torch.from_numpy(phone).float(),
             self.content_interpolation,
@@ -243,14 +244,12 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
         if debug_shapes:
             print(f"[ Data_Utils [DEBUG]:get_labels] after scaling = {phone.shape}")  # AFTER repeat
 
-        pitch = np.load(pitch, allow_pickle=False)
-        pitchf = np.load(pitchf, allow_pickle=False)
+        pitchf_arr = np.load(pitchf, allow_pickle=False)
+        pitch_arr = load_coarse_f0(pitch, pitchf, pitchf_arr)
         n_num = min(phone.shape[0], 900)
         phone = phone[:n_num, :]
-        pitch = pitch[:n_num]
-        pitchf = pitchf[:n_num]
-        pitch = torch.LongTensor(pitch)
-        pitchf = torch.FloatTensor(pitchf)
+        pitch = torch.LongTensor(pitch_arr[:n_num])
+        pitchf = torch.FloatTensor(pitchf_arr[:n_num])
         return phone, pitch, pitchf
 
     def get_audio(self, filename):

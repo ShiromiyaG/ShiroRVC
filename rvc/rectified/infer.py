@@ -2,6 +2,7 @@ import os
 import random
 import time
 import traceback
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Optional
 
@@ -12,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from scipy import signal
 
+from rvc.configs.config import get_precision_preference, get_training_precision
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.catalog import embedder_hop_16k, embedder_upsample_factor
 from rvc.lib.algorithm.energy import frame_energy
@@ -120,10 +122,12 @@ class SamplingOptions:
     def describe(self) -> str:
         return f"{self.steps} midpoint steps"
 
-    def describe_guidance(self, speakers: int) -> str:
-        if speakers < 2:
-            return "off (one speaker)"
-        return f"speaker {self.cfg_scale:g}" if self.cfg_scale != 1.0 else "off"
+    def describe_guidance(self, speakers: int, single_speaker_registers: bool = False) -> str:
+        if self.cfg_scale == 1.0:
+            return "off"
+        if speakers < 2 or single_speaker_registers:
+            return f"speaker {self.cfg_scale:g} (single-speaker vs pretrain null)"
+        return f"speaker {self.cfg_scale:g}"
 
 
 class RectifiedConverter:
@@ -178,15 +182,28 @@ class RectifiedConverter:
 
     def _load_vocoder(self, path, data):
         """The vocoder at ``path`` for the flow's mel ``data``, rebuilt when
-        the flow's normalisation changes: it denormalises the contrast rows."""
-        key = (path, data["mel_mean"], data["mel_std"])
+        the flow's sample rate, hop length, or normalisation changes."""
+        key = (
+            path,
+            int(data["sample_rate"]),
+            int(data["hop_length"]),
+            data["mel_mean"],
+            data["mel_std"],
+        )
         if key == self.vocoder_path:
             return
+        prev_sr = (
+            int(self.vocoder_config["data"]["sample_rate"])
+            if self.vocoder_config is not None
+            else None
+        )
         model, vocoder_data = load_vocoder(path, data)
         self.vocoder = model.to(self.device)
         self.vocoder_path = key
         self.vocoder_config = {"data": vocoder_data}
         self.vocoder_chunk = VOCODER_CHUNK
+        if prev_sr != int(vocoder_data["sample_rate"]):
+            self.pipeline = None
 
     def _load_embedder(self, name):
         if name == self.embedder_name:
@@ -238,10 +255,11 @@ class RectifiedConverter:
     def _pitch(self, audio, frames, options: PitchOptions):
         """The input's own pitch, which the breathiness is measured against, and
         the pitch to sing, transposed or autotuned as ``Pipeline.get_f0`` does."""
-        if self.pipeline is None:
+        target_sr = int(self.vocoder_config["data"]["sample_rate"])
+        if self.pipeline is None or getattr(self.pipeline, "tgt_sr", None) != target_sr:
             from rvc.infer.pipeline import Pipeline
 
-            self.pipeline = Pipeline(self.vocoder_config["data"]["sample_rate"], self.config)
+            self.pipeline = Pipeline(target_sr, self.config)
         _, source = self.pipeline.get_f0(audio, frames, options.method, 0)
         source = np.asarray(source, dtype=np.float32)[:frames]
         source = np.pad(source, (0, frames - source.shape[0]))
@@ -262,14 +280,22 @@ class RectifiedConverter:
         stride = embedder_hop_16k(self.embedder_name)
         rate = INPUT_RATE // stride
         chunk = EMBEDDER_CHUNK * (EMBEDDER_STRIDE // stride)
-        frames = (source.shape[-1] - EMBEDDER_FIELD) // stride + 1
+        is_kotovec = getattr(self.embedder, "is_kotovec", False)
+        frames = (
+            source.shape[-1] // stride
+            if is_kotovec
+            else (source.shape[-1] - EMBEDDER_FIELD) // stride + 1
+        )
         context = max(0, int(round(context_seconds * rate)))
         parts = []
         for start in range(0, frames, chunk):
             stop = min(frames, start + chunk)
             left = max(0, start - context)
             right = min(frames, stop + context)
-            window = source[:, left * stride : (right - 1) * stride + EMBEDDER_FIELD]
+            if is_kotovec:
+                window = source[:, left * stride : right * stride]
+            else:
+                window = source[:, left * stride : (right - 1) * stride + EMBEDDER_FIELD]
             part = extract_features(self.embedder, window, "v2", do_normalize=False).float()
             parts.append(part[:, start - left : stop - left])
         return torch.cat(parts, 1)
@@ -380,8 +406,15 @@ class RectifiedConverter:
     def _sample_mel(self, inputs: Conditioning, options: SamplingOptions):
         """Normalised mel [1, n_mels, T], in overlapping passes crossfaded."""
         frames = inputs.content.shape[1]
-        # The null speaker of a one-speaker fine-tune is the pretrain's, not trained on this voice.
-        cfg_scale = options.cfg_scale if self.flow.speaker_count > 1 else 1.0
+        cfg_scale = float(options.cfg_scale)
+        # Single-speaker fine-tunes preserve the pretrain's null row for CFG; when
+        # CFG > 1 on a mean-flow single-speaker fine-tune, force explicit midpoint
+        # CFG so guidance uses (plain - null) even if guide_mlp wasn't fine-tuned.
+        voice_profile = (self.flow_meta or {}).get("voice_profile") or {}
+        is_single_voice = self.flow.speaker_count == 1 or bool(voice_profile.get("register_bank"))
+        use_midpoint = bool(options.midpoint) or (
+            cfg_scale != 1.0 and is_single_voice and self.flow.backbone.span_mlp is not None
+        )
         noise = torch.randn(1, self.flow.channels, frames, device=self.device)
         mel = torch.zeros_like(noise)
         weight = torch.zeros(1, 1, frames, device=self.device)
@@ -391,12 +424,25 @@ class RectifiedConverter:
             while start < frames:
                 stop = self._flow_pass(
                     inputs, options.steps, cfg_scale, noise, mel, weight, start,
-                    lambda: progress.advance(task), midpoint=options.midpoint,
+                    lambda: progress.advance(task), midpoint=use_midpoint,
                 )
                 if stop == frames:
                     break
                 start = stop - FLOW_OVERLAP
         return mel / weight.clamp_min(1e-4)
+
+    def _flow_amp_context(self):
+        """Autocast context for ODE sampling, matching the configured precision."""
+        if torch.device(self.device).type != "cuda":
+            return nullcontext()
+        precision = get_training_precision()
+        if precision == "bf16":
+            return torch.autocast("cuda", dtype=torch.bfloat16)
+        if precision == "fp16" and (
+            getattr(self.flow, "version", "") == "v4" or get_precision_preference() == "fp16"
+        ):
+            return torch.autocast("cuda", dtype=torch.float16)
+        return nullcontext()
 
     def _flow_pass(
         self, inputs: Conditioning, steps, cfg_scale, noise, mel, weight, start, callback, midpoint: bool = False
@@ -405,10 +451,11 @@ class RectifiedConverter:
         its crossfade ramps; returns where it stopped."""
         frames = inputs.content.shape[1]
         stop = min(frames, start + FLOW_CHUNK)
-        part = self.flow.sample(
-            inputs.crop(start, stop), steps=steps, cfg_scale=cfg_scale, noise=noise[..., start:stop],
-            callback=callback, midpoint=midpoint,
-        )
+        with self._flow_amp_context():
+            part = self.flow.sample(
+                inputs.crop(start, stop), steps=steps, cfg_scale=cfg_scale, noise=noise[..., start:stop],
+                callback=callback, midpoint=midpoint,
+            ).float()
         ramp = torch.ones(stop - start, device=self.device)
         fade = min(FLOW_OVERLAP, stop - start)
         if start > 0:
@@ -512,6 +559,8 @@ class RectifiedConverter:
         phonation_style: float = 0.0,
         f0_style: float = 0.0,
         duration_style: float = 0.0,
+        style_match: float = 0.5,
+        auto_register: bool = True,
     ):
         """Convert one file; returns the path written, or None on failure.
 
@@ -581,21 +630,29 @@ class RectifiedConverter:
                 raise ValueError(f"Speaker {sid} is not in this model.")
             seed = int(seed) or random.randint(1, 2**31 - 1)
             torch.manual_seed(seed)
+            voice_profile = self.flow_meta.get("voice_profile") or {}
+            register_bank = voice_profile.get("register_bank")
+            style_profile = voice_profile.get("style_profile")
+            use_auto_reg = bool(auto_register and register_bank is not None and int(sid) == 0)
             index_source = "bundled" if self.flow_index is not None else os.path.basename(index_path)
             print_settings_panel(
                 [
                     ("Input", audio_input_path),
                     ("Flow", os.path.basename(flow_path) + (f" [{flow_submodel}]" if flow_submodel else "")),
                     ("Vocoder", os.path.basename(vocoder_path)),
-                    ("Speaker", sid),
+                    ("Speaker", f"auto ({register_bank['n_registers']} vocal registers)" if use_auto_reg else sid),
                     ("Pitch", pitch.describe()),
                     ("Pitch cleanup", pitch.describe_cleanup()),
                     ("Sampling", sampling.describe()),
-                    ("Guidance", sampling.describe_guidance(int(self.flow_meta["speaker_count"]))),
+                    ("Guidance", sampling.describe_guidance(
+                        int(self.flow_meta["speaker_count"]), single_speaker_registers=bool(register_bank)
+                    )),
                     ("Content context", f"{content_context:g} s"),
                     ("Formant shift", f"{formant_shift:+g} st"),
                     ("Tension", f"{tension_strength:g}" if self.flow.encoder.tension is not None else "not in this model"),
                     ("Breathiness", f"{breathiness_strength:g}"),
+                    ("Style profile", f"match {style_match:g} ({len(style_profile['band_centers_log_f0'])} F0 bands)"
+                     if (style_profile is not None and style_match > 0) else "off"),
                     ("Index", index.describe(index_source)),
                     ("Match level", ("on" if match_level else "off")
                      + (", output at the input's level" if restore_level else ", output at the model's level")),
@@ -637,6 +694,20 @@ class RectifiedConverter:
                     formant_shift, tension_strength, breathiness_strength,
                     ref_mel=ref_mel, ref_mask=ref_mask,
                 )
+                if style_profile is not None and float(style_match) > 0.0:
+                    from rvc.rectified.voice_profile import apply_style_profile
+
+                    br_m, te_m = apply_style_profile(
+                        style_profile, inputs.f0, inputs.breathiness, inputs.tension, strength=float(style_match)
+                    )
+                    inputs = inputs._replace(breathiness=br_m, tension=te_m)
+                if use_auto_reg:
+                    from rvc.rectified.voice_profile import compute_register_weights
+
+                    sw = compute_register_weights(
+                        register_bank, inputs.f0, inputs.energy, inputs.tension, inputs.mask
+                    )
+                    inputs = inputs._replace(speaker_weights=sw)
                 inputs = self.flow.prepare_styled_inputs(
                     inputs,
                     phonation_style=phonation_style,

@@ -143,7 +143,7 @@ def test_the_option_is_offered_by_every_interface():
     assert '"Skip", "Simple", "Automatic", "New Automatic"' in source
 
     cli = (ROOT / "rvc" / "cli_options.py").read_text(encoding="utf-8")
-    assert 'click.Choice(["Skip", "Simple", "Automatic", "New Automatic"])' in cli
+    assert 'click.Choice(["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"])' in cli
 
 
 def test_the_weights_are_a_download_prerequisite():

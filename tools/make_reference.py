@@ -172,7 +172,7 @@ def _check(
             f"the two f0 curves disagree: {f0_coarse.shape} vs {f0_fine.shape}"
         )
     voiced = f0_fine[f0_fine > 0]
-    if voiced.size and not (50.0 <= voiced.mean() <= 1100.0):
+    if voiced.size and not (50.0 <= voiced.mean() <= 2000.0):
         raise SystemExit(
             f"ref_f0f averages {voiced.mean():.1f}, which is not Hz -- the coarse "
             "curve is bin indices and belongs in ref_f0c"
@@ -194,7 +194,9 @@ def main() -> int:
         help="where to write the three files (default: logs/reference)",
     )
     parser.add_argument(
-        "--f0-method", default="rmvpe", choices=("rmvpe", "crepe", "crepe-tiny", "fcpe"),
+        "--f0-method",
+        default="rmvpe",
+        choices=("rmvpe", "crepe", "crepe-tiny", "fcpe", "swiftf0", "hspe", "hybrid"),
         help="must match what the dataset was extracted with (default: rmvpe)",
     )
     parser.add_argument(

@@ -143,9 +143,12 @@ def valley_gradients(net_g, batch: list[list[str]], sr: int, hop: int, max_frame
     """
     device = net_g.emb_g.weight.device
     loaded = []
+    from rvc.lib.feature_io import load_coarse_f0, load_feature_npy
+
     for parts in batch:
-        phone_np = np.load(parts[1])
-        pitch, pitchf = np.load(parts[2]), np.load(parts[3])
+        phone_np = load_feature_npy(parts[1])
+        pitchf = np.load(parts[3], allow_pickle=False)
+        pitch = load_coarse_f0(parts[2], parts[3], pitchf)
         factor = 1 if abs(len(phone_np) - len(pitch)) < abs(len(phone_np) * 2 - len(pitch)) else 2
         phone = upsample_content(
             torch.from_numpy(phone_np).float(),

@@ -5,6 +5,8 @@ Muon runs Nesterov momentum and replaces each update with its nearest
 orthogonal matrix (Newton-Schulz), https://kellerjordan.github.io/posts/muon/.
 """
 
+from functools import lru_cache
+
 import torch
 from torch import nn
 
@@ -14,12 +16,18 @@ MIN_FAN_IN = 16
 GRAM_RESTART = 2
 
 
+@lru_cache(maxsize=16)
+def _cached_device_dtype(device_type: str, device_index: int | None) -> torch.dtype:
+    if device_type != "cuda":
+        return torch.float32
+    idx = 0 if device_index is None else device_index
+    return torch.bfloat16 if torch.cuda.get_device_capability(idx)[0] >= 8 else torch.float16
+
+
 def _iteration_dtype(device: torch.device) -> torch.dtype:
     """BF16 where the GPU has it; Turing and older emulate it slowly, and the
     normalized matrix fits FP16's range."""
-    if device.type != "cuda":
-        return torch.float32
-    return torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16
+    return _cached_device_dtype(device.type, device.index)
 
 
 def orthogonalize(g: torch.Tensor, steps: int = 5, dtype=None) -> torch.Tensor:
@@ -72,33 +80,44 @@ def muon_parameters(model: nn.Module) -> set:
     return chosen
 
 
+def _embedding_parameters(model: nn.Module) -> set:
+    """Ids of embedding table parameters, which should stay at zero weight decay."""
+    chosen = set()
+    for module in model.modules():
+        if isinstance(module, nn.Embedding):
+            for param in module.parameters(recurse=False):
+                chosen.add(id(param))
+    return chosen
+
+
 class MuonAdamW(torch.optim.Optimizer):
     """Groups flagged ``muon`` get Muon, scaled by ``sqrt(max(rows, cols))`` so
-    its update RMS matches AdamW's at the same ``lr``; the others get AdamW."""
+    its update RMS matches AdamW's at the same ``lr``; the others get AdamW.
+    ``adamw_weight_decay`` applies to 2D+ non-embedding AdamW matrices (e.g.
+    AdaLN projections, input/output heads) while 1D biases, norms, and
+    embedding tables stay at zero weight decay."""
 
-    def __init__(self, model, lr, muon_weight_decay=0.1, adamw_weight_decay=0.0,
+    def __init__(self, model, lr, muon_weight_decay=0.1, adamw_weight_decay=0.01,
                  momentum=0.95, betas=(0.9, 0.98), eps=1e-8, param_lr_scales=None):
         chosen = muon_parameters(model)
+        embeddings = _embedding_parameters(model)
         params = [p for p in model.parameters() if p.requires_grad]
         scales = param_lr_scales or {}
-        if scales:
-            by_bucket = {}
-            for p in params:
-                key = (id(p) in chosen, float(scales.get(id(p), 1.0)))
-                by_bucket.setdefault(key, []).append(p)
-            groups = [
-                dict(params=members, muon=is_muon,
-                     weight_decay=muon_weight_decay if is_muon else adamw_weight_decay,
-                     lr_scale=scale)
-                for (is_muon, scale), members in by_bucket.items()
-            ]
-        else:
-            groups = [
-                dict(params=[p for p in params if id(p) in chosen], muon=True,
-                     weight_decay=muon_weight_decay, lr_scale=1.0),
-                dict(params=[p for p in params if id(p) not in chosen], muon=False,
-                     weight_decay=adamw_weight_decay, lr_scale=1.0),
-            ]
+        by_bucket = {}
+        for p in params:
+            is_muon = id(p) in chosen
+            if is_muon:
+                wd = float(muon_weight_decay)
+            elif p.dim() >= 2 and id(p) not in embeddings:
+                wd = float(adamw_weight_decay)
+            else:
+                wd = 0.0
+            scale = float(scales.get(id(p), 1.0))
+            by_bucket.setdefault((is_muon, wd, scale), []).append(p)
+        groups = [
+            dict(params=members, muon=is_muon, weight_decay=wd, lr_scale=scale)
+            for (is_muon, wd, scale), members in by_bucket.items()
+        ]
         super().__init__(groups, dict(lr=lr, momentum=momentum, betas=betas, eps=eps))
 
     @torch.no_grad()
@@ -132,12 +151,15 @@ class MuonAdamW(torch.optim.Optimizer):
             update = update.reshape(p.shape[0], -1)
             tall = update.shape[0] > update.shape[1]
             shapes.setdefault(tuple(sorted(update.shape)), []).append((p, update.mT if tall else update, tall))
+        iter_dtype = _iteration_dtype(params[0].device)
         for shape, members in shapes.items():
             stacked = torch.stack([update for _, update, _ in members])
-            orthogonal = orthogonalize(stacked)
-            if not torch.isfinite(orthogonal).all():
-                # The half-precision iteration overflowed.
-                orthogonal = orthogonalize(stacked, dtype=torch.float32)
+            orthogonal = orthogonalize(stacked, dtype=iter_dtype)
+            # Zero-sync FP16 safety: unit-norm input keeps Newton-Schulz strictly
+            # within [-10, 10] (well inside FP16's +-65504 range), and nan_to_num_
+            # guards degenerate all-zero slices on GPU without per-shape CPU syncs.
+            if iter_dtype == torch.float16:
+                torch.nan_to_num_(orthogonal, nan=0.0, posinf=0.0, neginf=0.0)
             orthogonal = orthogonal.unbind(0)
             torch._foreach_add_(
                 [p for p, _, _ in members],

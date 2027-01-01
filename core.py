@@ -624,6 +624,7 @@ def run_rectified_infer_script(
     tension_strength: float = 1.0,
     breathiness_strength: float = 0.5,
     embedder_model: str = "",
+    style_match: float = 0.5,
 ):
     if not vocoder_path:
         from rvc.lib.catalog import relative
@@ -676,6 +677,7 @@ def run_rectified_infer_script(
         min_loudness=float(min_loudness),
         peak_limiter=bool(peak_limiter),
         embedder_model=embedder_model or "",
+        style_match=float(style_match),
     )
     if written is None:
         return "Conversion failed; see the terminal for the error.", None
@@ -757,6 +759,7 @@ def run_rectified_flow_train_script(
     torch_compile_mode: str = "default",
     feature_cache: bool = True,
     mean_flow: bool = True,
+    mean_flow_two_phase: bool = False,
     flow_version: str = "v2",
 ):
     if pretrained_flow == "auto":
@@ -778,7 +781,7 @@ def run_rectified_flow_train_script(
         from rvc.lib.catalog import RECTIFIED_DEFAULT_VOCODER, relative
         from rvc.rectified.common import VOCODER_DIR, default_pretrained, load_run_config
 
-        if str(flow_version).lower() in ("v2", "v3") and not os.path.isfile(
+        if str(flow_version).lower() in ("v2", "v3", "v4") and not os.path.isfile(
             os.path.join(VOCODER_DIR, RECTIFIED_DEFAULT_VOCODER)
         ):
             download_rectified_pretraineds(include_vocoder=True)
@@ -802,6 +805,7 @@ def run_rectified_flow_train_script(
             "torch_compile_mode": str(torch_compile_mode),
             "feature_cache": bool(feature_cache),
             "mean_flow": bool(mean_flow),
+            "mean_flow_two_phase": bool(mean_flow and mean_flow_two_phase),
             "flow_version": str(flow_version),
         },
     )
@@ -877,7 +881,7 @@ def run_sovits_preprocess_script(
     dataset_path: str,
     speech_encoder: str = "vec768l12_tta2x",
     sample_rate: int = 44100,
-    cut_preprocess: str = "New Automatic",
+    cut_preprocess: str = "Smart Automatic",
     process_effects: bool = True,
     noise_reduction: bool = False,
     clean_strength: float = 0.5,
@@ -1397,7 +1401,7 @@ def rectified_infer(**kwargs):
 @click.option("--dataset_path", required=True)
 @click.option("--speech_encoder", default="vec768l12_tta2x", show_default=True)
 @click.option("--sample_rate", type=int, default=44100, show_default=True)
-@click.option("--cut_preprocess", default="New Automatic", show_default=True)
+@click.option("--cut_preprocess", default="Smart Automatic", show_default=True)
 @click.option("--process_effects", type=bool, default=True, show_default=True)
 @click.option("--noise_reduction", type=bool, default=False, show_default=True)
 @click.option("--clean_strength", type=float, default=0.5, show_default=True)
@@ -1421,7 +1425,7 @@ def sovits_preprocess(**kwargs):
 @click.option("--use_diff", type=bool, default=True, show_default=True)
 @click.option("--gpu", default="0", show_default=True)
 @click.option("--cpu_threads", type=int, default=DEFAULT_CPU_THREADS, show_default=True)
-@click.option("--feature_precision", type=click.Choice(["fp32", "fp16"]), default="fp32", show_default=True)
+@click.option("--feature_precision", type=click.Choice(["fp32", "fp16", "int8"]), default="fp32", show_default=True)
 def sovits_extract(**kwargs):
     """Extract ContentVec, F0, spec, volume and diffusion mels for so-vits-svc 4.1."""
     print(run_sovits_extract_script(**kwargs))

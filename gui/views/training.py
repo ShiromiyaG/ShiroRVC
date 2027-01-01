@@ -53,7 +53,7 @@ from .base import Page
 #: the slider's ceiling in tabs/train/train.py.  Mirrored, not imported --
 #: gui/ may not import rvc.
 _MAX_CPU_THREADS = max(1, min(os.cpu_count() or 1, 192))
-_DEFAULT_CPU_THREADS = max(1, min(4, _MAX_CPU_THREADS))
+_DEFAULT_CPU_THREADS = max(1, min(2, _MAX_CPU_THREADS))
 
 
 def apply_precision_support(precision: SearchableCombo, devices: list[dict]) -> None:
@@ -225,14 +225,14 @@ class TrainingPage(Page):
         self.cut_preprocess = SearchableCombo(editable=False)
         self.cut_preprocess.refresh_button.hide()
         self.cut_preprocess.set_items(catalog.CUT_PREPROCESS)
-        self.cut_preprocess.set_text("New Automatic")
+        self.cut_preprocess.set_text("Smart Automatic")
 
         self.chunk_len = SliderSpin(0.5, 5.0, 0.1, decimals=1, value=3.0)
         self.overlap_len = SliderSpin(0.0, 0.4, 0.01, decimals=2, value=0.36)
 
         row = QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(Field(_("Slicing"), self.cut_preprocess, _("Simple cuts on a fixed grid; Automatic detects silence by level, New Automatic by neural VAD.")))
+        row.addWidget(Field(_("Slicing"), self.cut_preprocess, _("Simple cuts on a fixed grid; Automatic detects silence by level, New Automatic by neural VAD, Smart Automatic adapts cuts/overlap by RMS without VAD.")))
         row.addWidget(Field(_("Chunk length (s)"), self.chunk_len, ""))
         row.addWidget(Field(_("Overlap (s)"), self.overlap_len, ""))
         card.body.addLayout(row)
@@ -328,8 +328,9 @@ class TrainingPage(Page):
                 _("Feature precision"),
                 self.feature_precision,
                 _("fp32 doubles the feature cache on disk but keeps the retrieval "
-                "index free of a quantisation floor; fp16 halves it. Either is "
-                "readable without re-extracting."),
+                "index free of a quantisation floor; fp16 halves it; int8 halves "
+                "fp16 again (per-channel). Any of them is readable without "
+                "re-extracting."),
             )
         )
 

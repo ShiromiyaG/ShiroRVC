@@ -1296,6 +1296,8 @@ class PeriodDiscriminator(nn.Module):
                 # On the waveform, out of autocast: BF16 would keep 8 bits of each sample.
                 with torch.autocast(x.device.type, enabled=False):
                     x = conv(x.float())
+                if x.is_cuda:
+                    x = x.to(memory_format=torch.channels_last)
             x = F.leaky_relu(x, 0.1)
             fmap.append(x)
         return _output(self, x, san_training, flatten=True), fmap
@@ -1346,6 +1348,17 @@ class SpectralDiscriminator(nn.Module):
         )
         self.output_conv = SANConv2d(channels, 1, 1) if self.use_san else weight_norm(nn.Conv2d(channels, 1, 1))
 
+    def _conv_stack(self, x, san_training=False):
+        with torch.autocast(x.device.type, enabled=False):
+            x = F.leaky_relu(self.input_conv(x.float()), 0.1)
+        if x.is_cuda:
+            x = x.to(memory_format=torch.channels_last)
+        fmap = []
+        for conv in self.convs:
+            x = F.leaky_relu(conv(x), 0.1)
+            fmap.append(x)
+        return _output(self, x, san_training), fmap
+
     def forward(self, x, san_training=False):
         x = torch.stft(
             x.squeeze(1).float(), self.fft_size, self.hop_size, self.win_length, self.window,
@@ -1359,15 +1372,7 @@ class SpectralDiscriminator(nn.Module):
             x = x.abs().unsqueeze(1) / (0.5 * self.win_length)
             if self.compression != 1.0:
                 x = (x + self.floor) ** self.compression
-        # On the magnitude, out of autocast: unnormalised, FP16's range is
-        # short for its gradient.
-        with torch.autocast(x.device.type, enabled=False):
-            x = F.leaky_relu(self.input_conv(x.float()), 0.1)
-        fmap = []
-        for conv in self.convs:
-            x = F.leaky_relu(conv(x), 0.1)
-            fmap.append(x)
-        return _output(self, x, san_training), fmap
+        return self._conv_stack(x, san_training)
 
     def _phase_relations(self, spec):
         """[B, 5, bins, frames] from a [B, bins, frames] STFT: the compressed
@@ -1377,7 +1382,7 @@ class SpectralDiscriminator(nn.Module):
         convolutions barely read; these relations they do. The band is first
         brought to unit RMS, its level being the magnitude heads' to judge."""
         spec = spec / (spec.abs().square().mean((1, 2), keepdim=True).sqrt() + 1e-8)
-        if nagi_stft_triton is not None and spec.is_cuda:
+        if nagi_stft_triton is not None and spec.is_cuda and not torch.compiler.is_compiling():
             return nagi_stft_triton.phase_relations(spec, self.phase_own, self.compression, PHASE_FLOOR)
         magnitude = (spec.abs() + PHASE_FLOOR) ** self.compression - PHASE_FLOOR ** self.compression
         advance = spec[..., 1:] * spec[..., :-1].conj() * self.phase_own[:, :spec.shape[1]]
@@ -1465,6 +1470,15 @@ class EnvelopeDiscriminator(nn.Module):
             masks.append(mask)
         return torch.stack(masks)
 
+    def _conv_stack(self, x, san_training=False):
+        with torch.autocast(x.device.type, enabled=False):
+            x = F.leaky_relu(self.convs[0](x.float()), 0.1)
+        fmap = [x]
+        for conv in self.convs[1:]:
+            x = F.leaky_relu(conv(x), 0.1)
+            fmap.append(x)
+        return _output(self, x, san_training, flatten=True), fmap
+
     def forward(self, x, san_training=False):
         # The transforms and the first conv in FP32, as the period heads' first.
         with torch.autocast(x.device.type, enabled=False):
@@ -1483,12 +1497,8 @@ class EnvelopeDiscriminator(nn.Module):
                 envelope = torch.fft.irfft(torch.fft.rfft(envelope) * lowpass, n=samples).clamp(min=0)
             envelope = F.avg_pool1d(envelope, self.downsample)
             log = torch.log(envelope + 1e-3 * envelope.mean(-1, keepdim=True) + 1e-8)
-            x = F.leaky_relu(self.convs[0]((log - log.mean(-1, keepdim=True)).unsqueeze(-1)), 0.1)
-        fmap = [x]
-        for conv in self.convs[1:]:
-            x = F.leaky_relu(conv(x), 0.1)
-            fmap.append(x)
-        return _output(self, x, san_training, flatten=True), fmap
+            x_in = (log - log.mean(-1, keepdim=True)).unsqueeze(-1)
+        return self._conv_stack(x_in, san_training)
 
 
 def build_families(settings: dict, sample_rate: int) -> dict:

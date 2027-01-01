@@ -9,14 +9,14 @@ PREPROCESS_RMS_VALUE_INFO = N_(
     "dBFS for the legacy RMS mode."
 )
 
-DATASET_FORMAT_INFO = N_("Output format for sliced audio. WAV is larger; FLAC is lossless.")
+DATASET_FORMAT_INFO = N_("Output format for sliced audio. WAV is 32-bit float; FLAC is 24-bit lossless; FLAC16 is 16-bit lossless (~54% smaller than FLAC 24-bit).")
 
 RESAMPLER_INFO = N_("Both use SoXr. ffmpeg keeps more of the top octave; librosa uses a shorter filter with less pre-ringing on transients.")
 
 
 NORMALIZATION_INFO = N_("Choose the loudness normalization method.")
 
-AUDIO_FILE_SLICING_INFO = N_("Skip existing slices, use fixed chunks, or detect silence automatically. New Automatic uses a neural VAD instead of an energy threshold.")
+AUDIO_FILE_SLICING_INFO = N_("Skip existing slices, use fixed chunks, or detect silence automatically. New Automatic uses neural VAD; Smart Automatic uses adaptive RMS without VAD, keeping <= 8 s phrases whole (0 overlap) and using overlap only on uninterrupted voice > 8 s.")
 
 PITCH_EXTRACTION_INFO = N_("RMVPE is the recommended default. CREPE is an alternative for clean audio.")
 

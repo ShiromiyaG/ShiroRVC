@@ -43,7 +43,12 @@ class LYNXNet2Block(nn.Module):
         """``x`` [B, T, C], ``mask`` [B, T, 1], ``embedding`` [B, 1 or T, C].
         When ``split_t > 0``, the depthwise convolution does not cross the
         boundary between ``[:split_t]`` (clean reference) and ``[split_t:]`` (target)."""
-        use_triton = _flow_triton is not None and x.is_cuda and x.shape[-1] <= 4096
+        use_triton = (
+            _flow_triton is not None
+            and x.is_cuda
+            and x.shape[-1] <= 4096
+            and not torch.compiler.is_compiling()
+        )
         gate = None
         if self.modulation is not None:
             shift, scale, gate = self.modulation(F.silu(embedding)).chunk(3, dim=-1)
@@ -141,7 +146,12 @@ class RoPESelfAttentionBlock(nn.Module):
 
         batch, seq_len, channels = x.shape
         split_t = int(split_t)
-        use_triton = _flow_triton is not None and x.is_cuda and channels <= 4096
+        use_triton = (
+            _flow_triton is not None
+            and x.is_cuda
+            and channels <= 4096
+            and not torch.compiler.is_compiling()
+        )
 
         gate = None
         if self.modulation is not None and embedding is not None:
@@ -168,30 +178,22 @@ class RoPESelfAttentionBlock(nn.Module):
                 k = _apply_rope(k, cos, sin)
             if split_t > 0:
                 ref_valid = valid[:, :split_t]
-                ref_has = ref_valid.any(dim=-1)
-                ref_attn_valid = ref_valid
-                if not ref_has.all():
-                    ref_attn_valid = ref_valid.clone()
-                    ref_attn_valid[~ref_has, 0] = True
+                ref_attn_valid = ref_valid.clone()
+                ref_attn_valid[:, 0] = ref_attn_valid[:, 0] | (~ref_valid.any(dim=-1))
                 attn_ref = F.scaled_dot_product_attention(
                     q[:, :, :split_t], k[:, :, :split_t], v[:, :, :split_t],
                     attn_mask=ref_attn_valid[:, None, None, :],
                 )
-                all_valid = valid
-                all_has = all_valid.any(dim=-1)
-                if not all_has.all():
-                    all_valid = all_valid.clone()
-                    all_valid[~all_has, -1] = True
+                all_valid = valid.clone()
+                all_valid[:, -1] = all_valid[:, -1] | (~valid.any(dim=-1))
                 attn_tgt = F.scaled_dot_product_attention(
                     q[:, :, split_t:], k, v,
                     attn_mask=all_valid[:, None, None, :],
                 )
                 attn = torch.cat((attn_ref, attn_tgt), dim=2)
             else:
-                all_valid = valid
-                if not all_valid.any(dim=-1).all():
-                    all_valid = all_valid.clone()
-                    all_valid[~all_valid.any(dim=-1), 0] = True
+                all_valid = valid.clone()
+                all_valid[:, 0] = all_valid[:, 0] | (~valid.any(dim=-1))
                 attn = F.scaled_dot_product_attention(q, k, v, attn_mask=all_valid[:, None, None, :])
 
         y_out = self.proj(attn.transpose(1, 2).reshape(batch, seq_len, channels))

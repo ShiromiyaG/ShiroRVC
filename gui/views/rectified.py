@@ -493,7 +493,7 @@ class RectifiedPage(Page):
             _("Sample rate"), self.sample_rate,
             _("Every later step of the experiment keeps it. 44.1 kHz has a 512-sample hop, the others 10 ms."),
         ))
-        self.cut_preprocess = _combo(catalog.CUT_PREPROCESS, "New Automatic")
+        self.cut_preprocess = _combo(catalog.CUT_PREPROCESS, "Smart Automatic")
         self.chunk_len = SliderSpin(0.5, 30.0, 0.1, decimals=1, value=3.0)
         self.overlap_len = SliderSpin(0.0, 0.42, 0.01, decimals=2, value=0.40)
         card.add_row(
@@ -517,7 +517,7 @@ class RectifiedPage(Page):
         self.clean_strength = SliderSpin(0, 1, 0.01, decimals=2, value=0.5)
         advanced.add(self.process_effects, self.noise_reduction,
                      Field(_("Noise reduction strength"), self.clean_strength, ""))
-        self.dataset_format = _combo(["WAV", "FLAC"])
+        self.dataset_format = _combo(["WAV", "FLAC", "FLAC16"])
         self.cpu_threads = SliderSpin(1, _MAX_CPU_THREADS, 1, decimals=0, value=_DEFAULT_CPU_THREADS)
         advanced.add_row(
             Field(_("Dataset format"), self.dataset_format, ""),
@@ -543,7 +543,7 @@ class RectifiedPage(Page):
         )
         card.add_row(
             Field(_("Mute samples"), self.include_mutes, _("Silent examples so the model can reproduce silence.")),
-            Field(_("Feature precision"), self.feature_precision, _("fp16 halves the cache on disk.")),
+            Field(_("Feature precision"), self.feature_precision, _("fp16 halves disk size; int8 halves it again (per-channel).")),
         )
         self.extract_button = progress_button(_("Run extraction"))
         self.extract_button.clicked.connect(self._extract)
@@ -624,18 +624,26 @@ class RectifiedPage(Page):
               "steps, one included. A resumed run keeps what it started with."),
         )
         self.flow_mean.setChecked(True)
-        self.flow_version = _combo(["v1", "v2", "v3"], "v2")
+        self.flow_mean_two_phase = Toggle(
+            _("Two-phase MeanFlow (fast pretrain)"),
+            _("Train pure flow matching for the first 75% of the schedule (~35% faster), then activate "
+              "MeanFlow distillation for the final 25%."),
+        )
+        self.flow_mean_two_phase.setChecked(False)
+        self.flow_version = _combo(["v1", "v2", "v3", "v4"], "v2")
         advanced.add(
             Field(_("Flow version"), self.flow_version,
                   _("v1 keeps legacy pretrain compatibility. v2 (default) enables dynamic timbre prototypes, "
                     "frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss. "
-                    "v3 adds all 4 style-cloning pillars and pairs with Nagi-STFT by default (nagi_stft_vae optional).")),
+                    "v3 adds all 4 style-cloning pillars. v4 upgrades to Hourglass-DiT (100Hz->50Hz->100Hz), "
+                    "KV-cached reference encoder, per-block AdaLN-Zero, RMS-balanced Hourglass skip, and FP16/BF16-safe QK-Norm.")),
             self.flow_compile, self.flow_compile_mode_field, self.flow_cache, self.flow_mean,
-            flow_checkpoints_field, self.flow_fresh,
+            self.flow_mean_two_phase, flow_checkpoints_field, self.flow_fresh,
         )
 
         self.flow_compile_mode_field.setVisible(False)
         self.flow_compile.toggled.connect(self.flow_compile_mode_field.setVisible)
+        self.flow_mean.toggled.connect(self.flow_mean_two_phase.setVisible)
         self.flow_pretrained.toggled.connect(self._sync_flow_pretrained)
         self.flow_custom.toggled.connect(self._sync_flow_pretrained)
         self._sync_flow_pretrained()
@@ -833,6 +841,7 @@ class RectifiedPage(Page):
             "torch_compile_mode": self.flow_compile_mode.text(),
             "feature_cache": self.flow_cache.isChecked(),
             "mean_flow": self.flow_mean.isChecked(),
+            "mean_flow_two_phase": self.flow_mean.isChecked() and self.flow_mean_two_phase.isChecked(),
             "flow_version": self.flow_version.text(),
         }
 

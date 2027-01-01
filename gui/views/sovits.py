@@ -436,11 +436,11 @@ class SoVitsPage(Page):
         self.dataset = PathPicker(mode="dir", placeholder=_("Folder with your training audio"))
         card.add(Field(_("Dataset folder"), self.dataset, _("Multi-speaker subfolders (0_spk/ or spk/) or flat single-speaker audio.")))
 
-        self.cut_preprocess = _combo(catalog.CUT_PREPROCESS, "New Automatic")
+        self.cut_preprocess = _combo(catalog.CUT_PREPROCESS, "Smart Automatic")
         self.chunk_len = SliderSpin(0.5, 30.0, 0.1, decimals=1, value=3.0)
         self.overlap_len = SliderSpin(0.0, 0.42, 0.01, decimals=2, value=0.36)
         card.add_row(
-            Field(_("Slicing"), self.cut_preprocess, _("Simple cuts on a fixed grid; Automatic detects silence by level, New Automatic by neural VAD.")),
+            Field(_("Slicing"), self.cut_preprocess, _("Simple cuts on a fixed grid; Automatic detects silence by level, New Automatic by neural VAD, Smart Automatic adapts cuts/overlap by RMS without VAD.")),
             Field(_("Chunk length (s)"), self.chunk_len, ""),
             Field(_("Overlap (s)"), self.overlap_len, ""),
         )
@@ -504,7 +504,7 @@ class SoVitsPage(Page):
         )
         self.overwrite_feats = Toggle(_("Overwrite existing features"), "")
         card.add(
-            Field(_("Feature precision"), self.feature_precision, _("fp32 keeps retrieval index crisp; fp16 halves disk size.")),
+            Field(_("Feature precision"), self.feature_precision, _("fp32 keeps retrieval index crisp; fp16 halves disk size; int8 halves it again (per-channel).")),
             self.use_diff,
             self.overwrite_feats,
         )

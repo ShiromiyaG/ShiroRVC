@@ -15,6 +15,7 @@ import multiprocessing
 import shutil
 import soundfile as sf
 import io
+import threading
 from fractions import Fraction
 
 # Run as a script, so the repository root is not on sys.path by itself.
@@ -72,14 +73,16 @@ def secs_to_samples(secs, sr):
     return frac.numerator
 
 def save_audio(path: str, name: str, sample_rate: int, format: str, audio: np.ndarray):
-    if format.lower() == "flac":
+    fmt = str(format).lower()
+    if fmt in ("flac", "flac24", "flac16"):
+        subtype = "PCM_16" if fmt == "flac16" else "PCM_24"
         memory_file = io.BytesIO()
         sf.write(
             memory_file,
             audio,
             sample_rate,
             format="FLAC",
-            subtype="PCM_24",
+            subtype=subtype,
             compression_level=FLAC_COMPRESSION_LEVEL
         )
         memory_file.seek(0)
@@ -121,6 +124,8 @@ class PreProcess:
 
         self.gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
         os.makedirs(self.gt_wavs_dir, exist_ok=True)
+        self._slice_buffer = None
+        self.last_norm_stats = (None, None)
 
 
     def high_pass(self, audio: np.ndarray) -> np.ndarray:
@@ -174,8 +179,12 @@ class PreProcess:
         idx1: int,
         dataset_format: str
     ):
+        segment = audio[start:end]
+        if self._slice_buffer is not None:
+            self._slice_buffer.append((idx1, segment))
+            return
         name = f"{sid}_{idx0}_{idx1}"
-        save_audio(self.gt_wavs_dir, name, self.sr, dataset_format, audio[start:end])
+        save_audio(self.gt_wavs_dir, name, self.sr, dataset_format, segment)
 
 
     def simple_cut(
@@ -268,6 +277,23 @@ class PreProcess:
                     idx1 += 1
                     break
 
+    def smart_cut(
+        self,
+        audio: np.ndarray,
+        sid: int,
+        idx0: int,
+        dataset_format: str,
+    ):
+        """Adaptive RMS slicing without neural VAD: keeps phrases <= 8 s whole
+        (0 overlap), cuts longer phrases at natural energy valleys (0 overlap),
+        and falls back to 0.3 s overlap only for uninterrupted voice > 8 s."""
+        from rvc.train.preprocess.smart_slicer import smart_slice_spans
+
+        for idx1, (start, end) in enumerate(smart_slice_spans(audio, self.sr)):
+            self.process_audio_segment(
+                audio, start, end, sid, idx0, idx1, dataset_format
+            )
+
     def process_audio(
         self,
         path: str,
@@ -282,21 +308,44 @@ class PreProcess:
         loading_resampling: str,
         dataset_format: str,
         normalization_mode: str = "none",
+        rms_norm_db: float = -16.0,
     ):
-        audio_length = 0
+        audio_length = 0.0
+        self.last_norm_stats = (None, None)
+        self.last_skipped = False
+        inline_recording_norm = normalization_mode in ("pre_loudness", "pre_peak_rvc")
         try:
-            if loading_resampling == "librosa":
-                audio = load_audio(path, self.sr)  # SoXr, cutoff fixed at ~0.95
-            else:
-                audio = load_audio_ffmpeg(path, self.sr)  # SoXr, cutoff 0.99
+            try:
+                if os.path.getsize(path) == 0:
+                    logger.warning(f"Skipping empty (0-byte) audio file: {path}")
+                    self.last_skipped = True
+                    return 0.0
+                if loading_resampling == "librosa":
+                    audio = load_audio(path, self.sr)  # SoXr, cutoff fixed at ~0.95
+                else:
+                    audio = load_audio_ffmpeg(path, self.sr)  # SoXr, cutoff 0.99
+            except Exception as load_err:
+                lines = [ln.strip() for ln in str(load_err).splitlines() if ln.strip()]
+                brief = lines[-1] if lines else repr(load_err)
+                logger.warning(f"Skipping unreadable/corrupt audio file {path}: {brief}")
+                self.last_skipped = True
+                return 0.0
 
-            audio_length = librosa.get_duration(y=audio, sr=self.sr)
+            if audio is None or len(audio) == 0:
+                logger.warning(f"Skipping empty decoded audio file: {path}")
+                self.last_skipped = True
+                return 0.0
+
+            audio_length = len(audio) / float(self.sr)
 
             if process_effects:
                 audio = self.high_pass(audio)
             if noise_reduction:
                 import noisereduce as nr
                 audio = nr.reduce_noise(y=audio, sr=self.sr, prop_decrease=reduction_strength)
+
+            if inline_recording_norm:
+                self._slice_buffer = []
 
             if cut_preprocess == "Skip":
                 self.process_audio_segment(
@@ -314,10 +363,52 @@ class PreProcess:
                 self.chunk_segments(
                     vad.segments(audio, self.sr), audio, sid, idx0, dataset_format,
                 )
+            elif cut_preprocess == "Smart Automatic":
+                self.smart_cut(audio, sid, idx0, dataset_format)
+
+            if inline_recording_norm and self._slice_buffer:
+                idx1s = [item[0] for item in self._slice_buffer]
+                slices = [item[1] for item in self._slice_buffer]
+                if normalization_mode == "pre_peak_rvc":
+                    normed = _normalize_recording_peak_rvc(slices)
+                else:
+                    normed, overshoot, shortfall = _normalize_recording_loudness(
+                        slices, self.sr, CEILING_DB, rms_norm_db
+                    )
+                    self.last_norm_stats = (overshoot, shortfall)
+                for idx1, seg in zip(idx1s, normed):
+                    save_audio(
+                        self.gt_wavs_dir,
+                        f"{sid}_{idx0}_{idx1}",
+                        self.sr,
+                        dataset_format,
+                        seg.astype(np.float32, copy=False),
+                    )
         except Exception as e:
             logger.error(f"Error processing {path}: {e}")
             raise e
+        finally:
+            self._slice_buffer = None
         return audio_length
+
+
+_WORKER_LOCAL = threading.local()
+
+
+def _get_worker_preprocess(sr: int, exp_dir: str) -> PreProcess:
+    """Reuse one ``PreProcess`` instance per worker process/thread so the
+    Butterworth SOS filter and Slicer are built once instead of once per file."""
+    cache = getattr(_WORKER_LOCAL, "preprocess_cache", None)
+    if cache is None:
+        cache = {}
+        _WORKER_LOCAL.preprocess_cache = cache
+    key = (sr, exp_dir)
+    pp = cache.get(key)
+    if pp is None:
+        pp = PreProcess(sr, exp_dir)
+        cache[key] = pp
+    return pp
+
 
 def _process_audio_worker(args):
     (
@@ -335,9 +426,11 @@ def _process_audio_worker(args):
         loading_resampling,
         dataset_format,
         normalization_mode,
+        *extra,
     ) = args
-    pp = PreProcess(sr, exp_dir)
-    return pp.process_audio(
+    rms_norm_db = extra[0] if extra else -16.0
+    pp = _get_worker_preprocess(sr, exp_dir)
+    audio_length = pp.process_audio(
         path,
         idx0,
         sid,
@@ -350,7 +443,12 @@ def _process_audio_worker(args):
         loading_resampling,
         dataset_format,
         normalization_mode,
+        rms_norm_db=rms_norm_db,
     )
+    if extra:
+        overshoot, shortfall = pp.last_norm_stats
+        return audio_length, overshoot, shortfall, pp.last_skipped
+    return audio_length
 
 def _dry_run_check_file(args):
     file_name, gt_wavs_dir, target_rms, headroom, silence_thresh, eps, rms_norm_db = args
@@ -497,6 +595,42 @@ def _solve_source_gain(audios, sample_rate, gain, target_lufs, ceiling_db):
     return float(10.0 ** (previous_db / 20.0)), previous
 
 
+def _normalize_recording_loudness(gt_audio, gt_rate, ceiling_db, target_lufs):
+    """Apply recording-scope BS.1770 loudness gain + true-peak limiting in RAM."""
+    gain, overshoot, shortfall = 1.0, None, None
+    pooled = [block_powers(a, gt_rate) for a in gt_audio if a.size]
+    measured = (
+        loudness_from_blocks(np.concatenate(pooled)) if pooled else -math.inf
+    )
+    if math.isfinite(measured) and math.isfinite(target_lufs):
+        gain = 10.0 ** ((target_lufs - measured) / 20.0)
+        peak = max((float(np.abs(a).max()) for a in gt_audio if a.size), default=0.0)
+        ceiling = 10.0 ** (ceiling_db / 20.0)
+        if peak * gain > ceiling:
+            overshoot = 20.0 * math.log10(peak * gain / ceiling)
+        gain, achieved = _solve_source_gain(
+            gt_audio, gt_rate, gain, target_lufs, ceiling_db
+        )
+        if math.isfinite(achieved) and target_lufs - achieved > 0.1:
+            shortfall = target_lufs - achieved
+    normed = [
+        limit_peaks(audio * gain, gt_rate, ceiling_db=ceiling_db)
+        for audio in gt_audio
+    ]
+    return normed, overshoot, shortfall
+
+
+def _normalize_recording_peak_rvc(gt_audio):
+    """Apply recording-scope RVC peak blend in RAM."""
+    peak = max((float(np.abs(a).max()) for a in gt_audio if a.size), default=0.0)
+    scale = 0.0
+    if peak > 0.0 and peak <= 2.5:
+        scale = MAX_AMPLITUDE * ALPHA / peak
+    if not scale:
+        return list(gt_audio)
+    return [audio * scale + (1 - ALPHA) * audio for audio in gt_audio]
+
+
 def _apply_source_gain_worker(args):
     """Level one whole recording and write its slices back.
 
@@ -530,7 +664,8 @@ def _apply_source_gain_worker(args):
     the same principle as everything else in this mode: a target the material
     cannot reach should be a message.
     """
-    key, file_names, gt_wavs_dir, ceiling_db, target_lufs = args
+    key, file_names, gt_wavs_dir, ceiling_db, target_lufs, *extra = args
+    out_format = extra[0] if extra else None
     try:
         gt_audio, gt_rate = [], None
         for file_name in file_names:
@@ -538,29 +673,13 @@ def _apply_source_gain_worker(args):
             gt_audio.append(audio)
             gt_rate = rate
 
-        gain, overshoot, shortfall = 1.0, None, None
-        pooled = [block_powers(a, gt_rate) for a in gt_audio if a.size]
-        measured = (
-            loudness_from_blocks(np.concatenate(pooled)) if pooled else -math.inf
+        normed, overshoot, shortfall = _normalize_recording_loudness(
+            gt_audio, gt_rate, ceiling_db, target_lufs
         )
-        if math.isfinite(measured) and math.isfinite(target_lufs):
-            gain = 10.0 ** ((target_lufs - measured) / 20.0)
-            peak = max((float(np.abs(a).max()) for a in gt_audio if a.size), default=0.0)
-            ceiling = 10.0 ** (ceiling_db / 20.0)
-            if peak * gain > ceiling:
-                overshoot = 20.0 * math.log10(peak * gain / ceiling)
-            gain, achieved = _solve_source_gain(
-                gt_audio, gt_rate, gain, target_lufs, ceiling_db
-            )
-            if math.isfinite(achieved) and target_lufs - achieved > 0.1:
-                shortfall = target_lufs - achieved
-        # Otherwise: no measurable loudness -- silence, or shorter than the
-        # gate can see.  Left alone rather than given an invented gain.
 
-        for file_name, audio in zip(file_names, gt_audio):
-            stem, ext = file_name.split(".")[0], file_name.split(".")[1]
-            limited = limit_peaks(audio * gain, gt_rate, ceiling_db=ceiling_db)
-            save_audio(gt_wavs_dir, stem, gt_rate, ext, limited.astype(np.float32))
+        for file_name, limited in zip(file_names, normed):
+            stem, ext = os.path.splitext(file_name)
+            save_audio(gt_wavs_dir, stem, gt_rate, out_format or ext.lstrip("."), limited.astype(np.float32))
         return len(file_names), overshoot, shortfall
     except Exception as e:
         logger.error(f"Error normalizing recording {key} (pre_loudness): {e}")
@@ -600,7 +719,8 @@ def _apply_source_peak_rvc_worker(args):
 
     Returns the number of slices written.
     """
-    key, file_names, gt_wavs_dir = args
+    key, file_names, gt_wavs_dir, *extra = args
+    out_format = extra[0] if extra else None
     try:
         gt_audio, gt_rate = [], None
         for file_name in file_names:
@@ -608,18 +728,11 @@ def _apply_source_peak_rvc_worker(args):
             gt_audio.append(audio)
             gt_rate = rate
 
-        peak = max((float(np.abs(a).max()) for a in gt_audio if a.size), default=0.0)
-        # A silent or unreadably loud recording is left alone rather than given
-        # an invented gain, matching ``_normalize_audio``'s own guard.
-        scale = 0.0
-        if peak > 0.0 and peak <= 2.5:
-            scale = MAX_AMPLITUDE * ALPHA / peak
+        normed = _normalize_recording_peak_rvc(gt_audio)
 
-        for file_name, audio in zip(file_names, gt_audio):
-            stem, ext = file_name.split(".")[0], file_name.split(".")[1]
-            if scale:
-                audio = audio * scale + (1 - ALPHA) * audio
-            save_audio(gt_wavs_dir, stem, gt_rate, ext, audio.astype(np.float32))
+        for file_name, audio in zip(file_names, normed):
+            stem, ext = os.path.splitext(file_name)
+            save_audio(gt_wavs_dir, stem, gt_rate, out_format or ext.lstrip("."), audio.astype(np.float32))
         return len(file_names)
     except Exception as e:
         logger.error(f"Error normalizing recording {key} (pre_peak_rvc): {e}")
@@ -763,13 +876,14 @@ def _stage1_pool(workers, use_threads):
 
 
 def _process_and_save_worker(args):
-    file_name, gt_wavs_dir, mode, rms_norm_db = args
+    file_name, gt_wavs_dir, mode, rms_norm_db, *extra = args
+    out_format = extra[0] if extra else None
     try:
-        stem, ext = file_name.split(".")[0], file_name.split(".")[1]
+        stem, ext = os.path.splitext(file_name)
 
         gt_audio, gt_sr = sf.read(os.path.join(gt_wavs_dir, file_name))
         gt_result, gt_s = _apply_post_norm(gt_audio, gt_sr, mode, rms_norm_db)
-        save_audio(gt_wavs_dir, stem, gt_sr, ext, gt_result)
+        save_audio(gt_wavs_dir, stem, gt_sr, out_format or ext.lstrip("."), gt_result)
     except Exception as e:
         logger.error(f"Error normalizing {file_name} ({mode}): {e}")
         raise e
@@ -897,6 +1011,195 @@ def cleanup_dirs(exp_dir):
         logger.info(f"Discarded previously sliced audio: {', '.join(removed)}.")
 
 
+_AUDIO_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg", ".opus", ".aac")
+
+
+def _parse_speaker_id(folder_name: str) -> int | None:
+    try:
+        return int(folder_name.split("_", 1)[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def _iter_audio_files_in_dir(folder: str):
+    """Yield audio file paths under ``folder`` lazily via ``os.scandir``."""
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                subdirs = []
+                for entry in it:
+                    if entry.is_file():
+                        if entry.name.lower().endswith(_AUDIO_EXTENSIONS):
+                            yield entry.path
+                    elif entry.is_dir():
+                        subdirs.append(entry.path)
+                if subdirs:
+                    stack.extend(reversed(subdirs))
+        except OSError:
+            continue
+
+
+def _scan_speaker_dirs_recursive(input_root: str) -> dict[str, list[str]]:
+    """Fallback recursive ``os.scandir`` walk for non-flat/nested dataset layouts."""
+    speaker_map: dict[str, list[str]] = {}
+    stack = [input_root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                audio_files = []
+                subdirs = []
+                for entry in it:
+                    if entry.is_file():
+                        if entry.name.lower().endswith(_AUDIO_EXTENSIONS):
+                            audio_files.append(entry.path)
+                    elif entry.is_dir():
+                        subdirs.append(entry.path)
+                if audio_files:
+                    speaker_map[current] = audio_files
+                if subdirs:
+                    stack.extend(reversed(subdirs))
+        except OSError:
+            continue
+    return speaker_map
+
+
+def _validate_contiguous_sids(entries: list[tuple[int | None, str, str]]) -> None:
+    """Validate that multi-speaker IDs are valid integers forming ``0..N-1``."""
+    speaker_count = len(entries)
+    if speaker_count <= 1:
+        return
+    detected_sids: set[int] = set()
+    for sid, folder_name, _ in entries:
+        if sid is None:
+            logger.error(
+                f"Folder '{folder_name}' is invalid for multi-speaker. "
+                f"Folders must start with an integer (e.g., '0_name')."
+            )
+            sys.exit(1)
+        detected_sids.add(sid)
+
+    expected_sids = set(range(speaker_count))
+    if detected_sids != expected_sids:
+        missing = sorted(expected_sids - detected_sids)
+        logger.error(
+            f"Speaker IDs are not contiguous or missing 0. "
+            f"Detected: {sorted(detected_sids)}. Missing: {missing}"
+        )
+        sys.exit(1)
+    logger.info(f"Speaker IDs 0-{speaker_count - 1} are contiguous.")
+
+
+def _dir_has_any_audio(folder: str) -> bool:
+    """Return True as soon as a single audio file is found under ``folder``."""
+    return next(_iter_audio_files_in_dir(folder), None) is not None
+
+
+def _discover_speakers(input_root: str) -> tuple[list[tuple[int, str, list[str] | None]], int | None]:
+    """Discover speaker folders and validate ID contiguity without walking all files.
+
+    Fast path (< 10 ms even on 500k+ file HDD datasets): inspects only the
+    top-level entries of ``input_root`` with a single ``os.scandir`` call.
+    When numeric top-level folders form a contiguous ``0_..N-1`` multi-speaker
+    layout (ignoring any non-numeric folders that contain no audio files),
+    returns immediately so Stage 1 can stream files lazily one speaker folder
+    at a time.
+
+    Falls back to a recursive ``os.scandir`` scan only when numeric folders have
+    gaps or the dataset uses a nested layout.
+    """
+    root_files: list[str] = []
+    top_dirs: list[tuple[str, str]] = []
+    with os.scandir(input_root) as it:
+        for entry in it:
+            if entry.is_file():
+                if entry.name.lower().endswith(_AUDIO_EXTENSIONS):
+                    root_files.append(entry.path)
+            elif entry.is_dir():
+                top_dirs.append((entry.name, entry.path))
+
+    # Case 1: Flat single-speaker directly in input_root.
+    if not top_dirs:
+        if not root_files:
+            return [], 0
+        return [(0, input_root, root_files)], len(root_files)
+
+    # Case 2: Single top-level subfolder and no root audio files.
+    if len(top_dirs) == 1 and not root_files:
+        folder_name, folder_path = top_dirs[0]
+        sub_files: list[str] = []
+        has_nested_dir = False
+        with os.scandir(folder_path) as it:
+            for entry in it:
+                if entry.is_file():
+                    if entry.name.lower().endswith(_AUDIO_EXTENSIONS):
+                        sub_files.append(entry.path)
+                elif entry.is_dir():
+                    has_nested_dir = True
+                    break
+        if not has_nested_dir:
+            sid = _parse_speaker_id(folder_name)
+            if sid is None:
+                logger.warning(
+                    f"Folder '{folder_name}' does not start with a valid integer ID. Using SID 0."
+                )
+                sid = 0
+            return ([(sid, folder_path, sub_files)], len(sub_files)) if sub_files else ([], 0)
+
+    # Case 3: Fast-path flat multi-speaker (contiguous 0..N-1 numeric folders).
+    numeric_candidates: list[tuple[int, str, str, list[str] | None]] = []
+    other_dirs: list[tuple[str, str]] = []
+    if root_files:
+        numeric_candidates.append((0, os.path.basename(input_root), input_root, root_files))
+    for folder_name, folder_path in top_dirs:
+        sid = _parse_speaker_id(folder_name)
+        if sid is not None:
+            numeric_candidates.append((sid, folder_name, folder_path, None))
+        else:
+            other_dirs.append((folder_name, folder_path))
+
+    if len(numeric_candidates) > 1:
+        sids = [c[0] for c in numeric_candidates]
+        if len(sids) == len(set(sids)) and set(sids) == set(range(len(numeric_candidates))):
+            # Only inspect non-numeric folders (e.g. helper/metadata dirs like "old");
+            # skip walking the hundreds of speaker folders completely.
+            audio_other = next(((n, p) for n, p in other_dirs if _dir_has_any_audio(p)), None)
+            if audio_other is None:
+                logger.info(f"Speaker IDs 0-{len(numeric_candidates) - 1} are contiguous.")
+                ordered = sorted(numeric_candidates, key=lambda item: item[0])
+                return [(int(sid), path, pre) for sid, _, path, pre in ordered], None
+            # An extra non-numeric folder actually contains audio -> fail fast unless it holds nested numeric dirs.
+            bad_name, _ = audio_other
+            logger.error(
+                f"Folder '{bad_name}' is invalid for multi-speaker. "
+                f"Folders must start with an integer (e.g., '0_name')."
+            )
+            sys.exit(1)
+
+    # Fallback: recursive scan (handles gaps, empty speaker dirs, or nested speaker trees).
+    speaker_map = _scan_speaker_dirs_recursive(input_root)
+    val_entries: list[tuple[int | None, str, str]] = []
+    for folder_path in speaker_map.keys():
+        if folder_path == input_root:
+            val_entries.append((0, os.path.basename(input_root), folder_path))
+        else:
+            fname = os.path.basename(folder_path)
+            val_entries.append((_parse_speaker_id(fname), fname, folder_path))
+    _validate_contiguous_sids(val_entries)
+
+    resolved: list[tuple[int, str, list[str] | None]] = []
+    for sid, fname, folder_path in val_entries:
+        if sid is None:
+            logger.warning(f"Folder '{fname}' does not start with a valid integer ID. Using SID 0.")
+            sid = 0
+        resolved.append((int(sid), folder_path, speaker_map[folder_path]))
+    resolved.sort(key=lambda item: item[0])
+    total_files = sum(len(paths) for _, _, paths in resolved if paths is not None)
+    return resolved, total_files
+
+
 def preprocess_training_set(
     input_root: str,
     sr: int,
@@ -931,100 +1234,51 @@ def preprocess_training_set(
         vad_device = vad.plan_device()
         logger.info(f"Cutting with FireRedVAD on {vad_device.upper()}.")
 
-    speaker_map = {}
+    speaker_entries, total_files = _discover_speakers(input_root)
+    speaker_count = len(speaker_entries)
 
-    root_files = [f for f in os.listdir(input_root) if f.lower().endswith((".wav", ".mp3", ".flac", ".ogg", ".opus", ".aac"))]
-    if root_files:
-        speaker_map[input_root] = [os.path.join(input_root, f) for f in root_files]
-
-    for root, dirs, filenames in os.walk(input_root):
-        if root == input_root:
-            continue
-
-        audio_files = [os.path.join(root, f) for f in filenames if f.lower().endswith((".wav", ".mp3", ".flac", ".ogg", ".opus", ".aac"))]
-        if audio_files:
-            speaker_map[root] = audio_files
-
-    speaker_count = len(speaker_map)
-
-    if speaker_count > 1:
-        detected_sids = set()
-        for folder_path in speaker_map.keys():
-            if folder_path == input_root:
-                detected_sids.add(0)
-            else:
-                try:
-                    folder_name = os.path.basename(folder_path)
-                    sid = int(folder_name.split('_')[0])
-                    detected_sids.add(sid)
-                except (ValueError, IndexError):
-                    logger.error(f"Folder '{folder_name}' is invalid for multi-speaker. "
-                                 f"Folders must start with an integer (e.g., '0_name').")
-                    sys.exit(1)
-
-        expected_sids = set(range(speaker_count))
-        if detected_sids != expected_sids:
-            missing = sorted(list(expected_sids - detected_sids))
-            logger.error(f"Speaker IDs are not contiguous or missing 0. "
-                         f"Detected: {sorted(list(detected_sids))}. Missing: {missing}")
-            sys.exit(1)
-        else:
-            logger.info(f"Speaker IDs 0-{speaker_count - 1} are contiguous.")
-
-    total_dataset_duration = 0
-    for audio_paths in speaker_map.values():
-        for audio_path in audio_paths:
-            total_dataset_duration += _duration_seconds(audio_path, loading_resampling)
-
-    logger.info(f"Total dataset length: {format_duration_human(total_dataset_duration)}")
     logger.info(f"Total speakers count: {speaker_count} Speaker{'s' if speaker_count != 1 else ''}")
     logger.info(f"Normalization mode: {normalization_mode}")
     logger.info(f"Preprocessing start: {datetime.now().strftime('%Y-%m-%d, %H:%M:%S')}")
 
     cleanup_dirs(exp_dir)
 
-    total_audio_length = 0
+    #: Modes whose gain is solved once per source recording.  They normalize
+    #: each recording's slices directly in RAM during Stage 1 (writing each
+    #: slice once instead of re-reading and re-encoding in Stage 2), so the
+    #: generic per-slice Stage 2 pass skips them.
+    RECORDING_SCOPE_MODES = ("pre_loudness", "pre_peak_rvc")
 
-    logger.info("Stage 1: Slicing & Resampling")
-    # Never more workers than there is work.  Every worker is a fresh process
-    # that re-imports this module (Windows spawns rather than forks), so an
-    # idle one is not free -- it is a second or so of startup bought for
-    # nothing, and a three-file dataset was paying for twelve of them.
-    stage1_workers = pool_size(num_processes, max(len(p) for p in speaker_map.values()))
+    total_audio_length = 0.0
+    processed_files = 0
+    skipped_files = 0
+    stage1_overshoots, stage1_shortfalls = [], []
+
+    stage1_label = (
+        "Stage 1: Slicing, Resampling & Recording Normalization"
+        if normalization_mode in RECORDING_SCOPE_MODES
+        else "Stage 1: Slicing & Resampling"
+    )
+    logger.info(stage1_label)
+    # Never more workers than there is work when the count is known up front;
+    # in streaming multi-speaker mode, start ``num_processes`` workers directly.
+    stage1_workers = (
+        pool_size(num_processes, total_files)
+        if total_files is not None
+        else max(1, int(num_processes))
+    )
     # Threads rather than processes when the VAD is on the GPU, which is the
     # whole point of deciding the device up front: N worker processes means N
     # CUDA contexts of a few hundred MB each for a 2.3 MB model, and on a card
     # already holding a training run most of them lose that race.  One process
-    # of N threads shares one context and one batcher.  The GIL is not the
-    # constraint it looks like here -- soundfile, librosa, numpy and torch all
-    # release it for the work that dominates this stage.
-    #
-    # Everywhere else keeps the process pool: without the GPU there is nothing
-    # to share, and processes still beat threads on the pure-CPU path.
+    # of N threads shares one context and one batcher.
     use_threads = cut_preprocess == "New Automatic" and vad_device == "cuda"
-    # Counted in files, not speakers: a single-speaker dataset -- the usual
-    # case -- otherwise sat at 0/1 for the whole of the longest stage.
-    total_files = sum(len(paths) for paths in speaker_map.values())
-    with _stage1_pool(stage1_workers, use_threads) as pool, progress_task(
-        total_files, "Slicing & resampling"
-    ) as (progress, task_id):
-        for speaker_dir, audio_paths in speaker_map.items():
 
-            try:
-                if speaker_dir == input_root:
-                    sid = 0
-                else:
-                    folder_name = os.path.basename(speaker_dir)
-                    sid_str = folder_name.split('_')[0] 
-                    sid = int(sid_str)
-            except (ValueError, IndexError):
-                logger.warning(f"Folder '{os.path.basename(speaker_dir)}' does not start with a valid integer ID. Using SID 0.")
-                sid = 0
-
-            current_batch_paths = audio_paths
-
-            arg_list = [
-                (
+    def _iter_stage1_tasks():
+        for sid, speaker_dir, prelisted in speaker_entries:
+            paths = prelisted if prelisted is not None else _iter_audio_files_in_dir(speaker_dir)
+            for idx, f_path in enumerate(paths):
+                yield (
                     f_path,
                     idx,
                     sid,
@@ -1039,20 +1293,34 @@ def preprocess_training_set(
                     loading_resampling,
                     dataset_format,
                     normalization_mode,
+                    rms_norm_db,
                 )
-                for idx, f_path in enumerate(current_batch_paths)
-            ]
 
-            for result in pool.imap_unordered(_process_audio_worker, arg_list):
-                if result:
-                    total_audio_length += result
-                progress.advance(task_id)
+    chunksize = (
+        max(1, min(32, total_files // max(1, stage1_workers * 8)))
+        if total_files is not None
+        else 8
+    )
+    with _stage1_pool(stage1_workers, use_threads) as pool, progress_task(
+        total_files, "Slicing & resampling"
+    ) as (progress, task_id):
+        for audio_length, overshoot, shortfall, was_skipped in pool.imap_unordered(
+            _process_audio_worker, _iter_stage1_tasks(), chunksize=chunksize
+        ):
+            if was_skipped:
+                skipped_files += 1
+            else:
+                processed_files += 1
+            if audio_length:
+                total_audio_length += audio_length
+            if overshoot is not None:
+                stage1_overshoots.append(overshoot)
+            if shortfall is not None:
+                stage1_shortfalls.append(shortfall)
+            progress.advance(task_id)
 
-    #: Modes whose gain is solved once per source recording.  They write the
-    #: slices back themselves, in their own branch below, so the generic
-    #: per-slice pass has to skip them -- it would otherwise re-read and
-    #: re-write the whole dataset to apply nothing.
-    RECORDING_SCOPE_MODES = ("pre_loudness", "pre_peak_rvc")
+    if skipped_files:
+        logger.warning(f"Skipped {skipped_files} empty/unreadable audio file(s) during Stage 1.")
 
     POST_NORM_MODES = {
         "pre_loudness": "Loudness Normalization (BS.1770, per recording)",
@@ -1064,115 +1332,59 @@ def preprocess_training_set(
     }
 
     if normalization_mode in POST_NORM_MODES:
-        gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
-        audio_files = sorted(f for f in os.listdir(gt_wavs_dir) if f.endswith((".wav", ".flac")))
-
-        logger.info("Stage 2: Normalization")
-
-        if normalization_mode == "pre_peak_rvc":
-            # Grouped by recording for the same reason as ``pre_loudness``:
-            # the peak the blend is built on belongs to the recording, not to
-            # whichever slice happens to hold its loudest sample.
-            by_source = {}
-            for f in audio_files:
-                by_source.setdefault(source_key(f), []).append(f)
-            arg_list = [
-                (key, sorted(names), gt_wavs_dir)
-                for key, names in sorted(by_source.items())
-            ]
-            logger.info(
-                f"Post Normalization: {POST_NORM_MODES[normalization_mode]} "
-                f"({len(arg_list)} recordings). Initiating..."
-            )
-            with worker_pool(pool_size(num_processes, len(arg_list))) as pool:
-                with progress_task(
-                    len(audio_files), POST_NORM_MODES[normalization_mode]
-                ) as (progress, task_id):
-                    for written in pool.imap_unordered(
-                        _apply_source_peak_rvc_worker, arg_list
-                    ):
-                        progress.advance(task_id, written)
-
-        elif normalization_mode == "pre_loudness":
-            # Grouped by recording: that is the unit the loudness is pooled
-            # over, the unit the gain is solved for, and the unit one gain is
-            # shared by.  One pass -- measuring used to be a pass of its own
-            # and no longer needs to be; see ``_apply_source_gain_worker``.
-            by_source = {}
-            for f in audio_files:
-                by_source.setdefault(source_key(f), []).append(f)
-            arg_list = [
-                (key, sorted(names), gt_wavs_dir, CEILING_DB, rms_norm_db)
-                for key, names in sorted(by_source.items())
-            ]
-            logger.info(
-                f"Post Normalization: {POST_NORM_MODES[normalization_mode]} "
-                f"({len(arg_list)} recordings). Initiating..."
-            )
-            overshoots, shortfalls = [], []
-            with worker_pool(pool_size(num_processes, len(arg_list))) as pool:
-                with progress_task(
-                    len(audio_files), POST_NORM_MODES[normalization_mode]
-                ) as (progress, task_id):
-                    for written, overshoot, shortfall in pool.imap_unordered(
-                        _apply_source_gain_worker, arg_list
-                    ):
-                        progress.advance(task_id, written)
-                        if overshoot is not None:
-                            overshoots.append(overshoot)
-                        if shortfall is not None:
-                            shortfalls.append(shortfall)
-            # Reported after rather than before, which is what folding the
-            # measurement into the write pass costs.  Nothing here is a
-            # decision the target depends on any more -- it is the record of
-            # how much work the limiter did.
-            if overshoots:
+        if normalization_mode == "pre_loudness":
+            if stage1_overshoots:
                 logger.info(
                     f"Loudness norm: every recording reached {rms_norm_db:.1f} LUFS. "
-                    f"{len(overshoots)} of {len(arg_list)} peaked above the ceiling "
+                    f"{len(stage1_overshoots)} of {processed_files} peaked above the ceiling "
                     f"there and had those peaks ducked "
-                    f"(mean {np.mean(overshoots):.1f} dB, "
-                    f"max {max(overshoots):.1f} dB)."
+                    f"(mean {np.mean(stage1_overshoots):.1f} dB, "
+                    f"max {max(stage1_overshoots):.1f} dB)."
                 )
-            if shortfalls:
+            if stage1_shortfalls:
                 logger.warning(
-                    f"Loudness norm: {len(shortfalls)} of {len(arg_list)} recordings "
+                    f"Loudness norm: {len(stage1_shortfalls)} of {processed_files} recordings "
                     f"top out below {rms_norm_db:.1f} LUFS and finish there "
-                    f"(worst {max(shortfalls):.1f} dB short). Their peaks are so far "
+                    f"(worst {max(stage1_shortfalls):.1f} dB short). Their peaks are so far "
                     f"above their loudness that limiting flattens them before the "
                     f"target is reached; no gain gets them further."
                 )
 
-        elif normalization_mode == "post_loudness":
-            logger.info("Dry run: checking the target is reachable without limiting...")
-            is_safe, worst_safe, summary = _dry_run_slice_loudness(
-                gt_wavs_dir, audio_files, rms_norm_db, num_processes
-            )
-            if not is_safe:
-                logger.warning(
-                    f"Loudness norm: {rms_norm_db:.1f} LUFS would be limited on "
-                    f"{summary['num_limited']} files (avg crest {summary['avg_crest']:.0f} LU, "
-                    f"peak {summary['avg_peak']:.1f} dBFS). "
-                    f"Auto-adjusting to {worst_safe:.1f} LUFS."
-                )
-                rms_norm_db = worst_safe
-
-        elif normalization_mode == "post_rms":
-            logger.info("Performing a dry-run first to establish safety of chosen RMS dB...")
-            is_safe, worst_safe, summary = _dry_run_post_rms(
-                gt_wavs_dir, audio_files, rms_norm_db, num_processes
-            )
-            if not is_safe:
-                logger.warning(
-                    f"Post RMS norm: {rms_norm_db:.1f} dBFS would clip {summary['num_limited']} files "
-                    f"(avg crest {summary['avg_crest']:.0f} dB, peak {summary['avg_peak']:.1f} dBFS). "
-                    f"Auto-adjusting to {worst_safe:.1f} dBFS."
-                )
-                rms_norm_db = worst_safe
-
         if normalization_mode not in RECORDING_SCOPE_MODES:
+            gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
+            audio_files = sorted(f for f in os.listdir(gt_wavs_dir) if f.endswith((".wav", ".flac")))
+
+            logger.info("Stage 2: Normalization")
+
+            if normalization_mode == "post_loudness":
+                logger.info("Dry run: checking the target is reachable without limiting...")
+                is_safe, worst_safe, summary = _dry_run_slice_loudness(
+                    gt_wavs_dir, audio_files, rms_norm_db, num_processes
+                )
+                if not is_safe:
+                    logger.warning(
+                        f"Loudness norm: {rms_norm_db:.1f} LUFS would be limited on "
+                        f"{summary['num_limited']} files (avg crest {summary['avg_crest']:.0f} LU, "
+                        f"peak {summary['avg_peak']:.1f} dBFS). "
+                        f"Auto-adjusting to {worst_safe:.1f} LUFS."
+                    )
+                    rms_norm_db = worst_safe
+
+            elif normalization_mode == "post_rms":
+                logger.info("Performing a dry-run first to establish safety of chosen RMS dB...")
+                is_safe, worst_safe, summary = _dry_run_post_rms(
+                    gt_wavs_dir, audio_files, rms_norm_db, num_processes
+                )
+                if not is_safe:
+                    logger.warning(
+                        f"Post RMS norm: {rms_norm_db:.1f} dBFS would clip {summary['num_limited']} files "
+                        f"(avg crest {summary['avg_crest']:.0f} dB, peak {summary['avg_peak']:.1f} dBFS). "
+                        f"Auto-adjusting to {worst_safe:.1f} dBFS."
+                    )
+                    rms_norm_db = worst_safe
+
             logger.info(f"Post Normalization: {POST_NORM_MODES[normalization_mode]}. Initiating...")
-            arg_list = [(f, gt_wavs_dir, normalization_mode, rms_norm_db) for f in audio_files]
+            arg_list = [(f, gt_wavs_dir, normalization_mode, rms_norm_db, dataset_format) for f in audio_files]
 
             with worker_pool(pool_size(num_processes, len(audio_files))) as pool:
                 with progress_task(

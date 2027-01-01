@@ -21,7 +21,7 @@ import math
 import os
 
 F0_METHODS = ("crepe", "crepe-tiny", "rmvpe", "fcpe", "swiftf0", "hspe", "hybrid")
-EMBEDDER_MODELS = ("contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x")
+EMBEDDER_MODELS = ("contentvec_tta2x", "contentvec", "spin_v2", "spin_v2_tta2x", "kotovec")
 EXPORT_FORMATS = ("WAV", "MP3", "FLAC", "OGG", "M4A")
 
 #: Keys whose value is one of a fixed set.

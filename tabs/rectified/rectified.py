@@ -208,6 +208,15 @@ def rectified_inference_tab():
                 value=0.5,
                 interactive=True,
             )
+            style_match = gr.Slider(
+                minimum=0.0,
+                maximum=1.0,
+                step=0.05,
+                label=_("Style Profile Match"),
+                info=_("Matches voiced breathiness and tension to the target singer's F0-band physiological profile (embedded in v3/v4 fine-tunes). 0 turns it off; 0.4-0.7 adds target vocal drive/timbre without hurting diction."),
+                value=0.5,
+                interactive=True,
+            )
             with gr.Row():
                 f0_median = gr.Slider(
                     minimum=0,
@@ -241,7 +250,7 @@ def rectified_inference_tab():
                     maximum=5.0,
                     step=0.1,
                     label=_("Speaker Guidance"),
-                    info=_("Classifier-free guidance on the speaker of a multi-speaker model; a one-speaker model ignores it. 1 turns it off; higher pushes toward the target voice."),
+                    info=_("Classifier-free guidance on the target speaker (works on both multi-speaker and single-speaker fine-tuned models against the pretrain null voice). 1 turns it off; 1.3-2.0 pushes closer to the target voice."),
                     value=1.0,
                     interactive=True,
                 )
@@ -415,7 +424,7 @@ def rectified_inference_tab():
         index_path, index_rate, index_k, index_power, index_continuity, protect,
         formant_shift, split_audio, silence_gate_db,
         f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
-        tension_strength, restore_level, breathiness_strength, normalize_loudness, min_loudness, peak_limiter,
+        tension_strength, restore_level, breathiness_strength, style_match, normalize_loudness, min_loudness, peak_limiter,
         embedder_model,
     ):
         if not flow_model or not vocoder_model:
@@ -467,6 +476,7 @@ def rectified_inference_tab():
             peak_limiter=peak_limiter,
             tension_strength=tension_strength,
             breathiness_strength=breathiness_strength,
+            style_match=style_match,
             embedder_model=embedder_model,
         )
 
@@ -525,7 +535,7 @@ def rectified_inference_tab():
             index_file, index_rate, index_k, index_power, index_continuity, protect,
             formant_shift, split_audio, silence_gate_db,
             f0_median, f0_octave_fix, content_context, flow_submodel, match_level,
-            tension_strength, restore_level, breathiness_strength, normalize_loudness, min_loudness, peak_limiter,
+            tension_strength, restore_level, breathiness_strength, style_match, normalize_loudness, min_loudness, peak_limiter,
             embedder_model,
         ],
         outputs=[output_info, output_audio],
@@ -683,7 +693,7 @@ def _preprocess_tab(model_name, cpu_threads):
                 dataset_format = gr.Radio(
                     label=_("Dataset Format"),
                     info=_(DATASET_FORMAT_INFO),
-                    choices=["WAV", "FLAC"],
+                    choices=["WAV", "FLAC", "FLAC16"],
                     value="WAV",
                     interactive=True,
                 )
@@ -713,8 +723,8 @@ def _preprocess_tab(model_name, cpu_threads):
         cut_preprocess = gr.Radio(
             label=_("Audio cutting"),
             info=_(AUDIO_FILE_SLICING_INFO),
-            choices=["Skip", "Simple", "Automatic", "New Automatic"],
-            value="New Automatic",
+            choices=["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"],
+            value="Smart Automatic",
             interactive=True,
         )
         with gr.Row():
@@ -785,23 +795,15 @@ def _preprocess_tab(model_name, cpu_threads):
     return dataset_path
 
 
-def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
-    """The extraction step. ``allow_no_embedder`` offers extracting the pitch
-    alone, which is all the vocoder reads."""
-    embedders = [
-        ("contentvec", "contentvec"),
-        ("contentvec_tta2x", "contentvec_tta2x"),
-        ("spin_v2", "spin_v2"),
-        ("spin_v2_tta2x", "spin_v2_tta2x"),
-    ]
-    embedder_info = _("Content features the flow model is conditioned on.")
-    if allow_no_embedder:
-        embedders.append((_("None"), catalog.NO_EMBEDDER))
-        embedder_info = _("Content features the flow model is conditioned on. The vocoder does "
-                          "not read them: None extracts the pitch alone, and the experiment then "
-                          "cannot train a flow.")
+def _extraction_tab(model_name, cpu_threads, gpu, vocoder_only=False):
+    """The extraction step. With ``vocoder_only=True``, extracts pitch (F0)
+    alone and skips content embeddings, since the vocoder never reads them."""
     with gr.Tab(f"2. {_('Extraction')}"):
-        with gr.Row():
+        if vocoder_only:
+            gr.Markdown(
+                _("Vocoder training only needs **F0 (pitch)** — content embeddings "
+                  "(ContentVec / Spin v2 / KotoVec) are skipped automatically.")
+            )
             f0_method = gr.Radio(
                 label=_("Pitch extraction algorithm"),
                 info=_(PITCH_EXTRACTION_INFO),
@@ -809,26 +811,43 @@ def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
                 value="rmvpe",
                 interactive=True,
             )
-            embedder_model = gr.Radio(
-                label=_("Embedder Model"),
-                info=embedder_info,
-                choices=embedders,
-                value="contentvec_tta2x",
-                interactive=True,
-            )
+        else:
+            embedders = [
+                ("contentvec", "contentvec"),
+                ("contentvec_tta2x", "contentvec_tta2x"),
+                ("spin_v2", "spin_v2"),
+                ("spin_v2_tta2x", "spin_v2_tta2x"),
+                ("kotovec", "kotovec"),
+            ]
+            with gr.Row():
+                f0_method = gr.Radio(
+                    label=_("Pitch extraction algorithm"),
+                    info=_(PITCH_EXTRACTION_INFO),
+                    choices=F0_METHODS,
+                    value="rmvpe",
+                    interactive=True,
+                )
+                embedder_model = gr.Radio(
+                    label=_("Embedder Model"),
+                    info=_("Content features the flow model is conditioned on."),
+                    choices=embedders,
+                    value="contentvec_tta2x",
+                    interactive=True,
+                )
         include_mutes = gr.Slider(
             0, 10, 5, step=1,
             label=_("Silent ( 'mute' ) files for training."),
             info=_("Add silent examples so the model can reproduce silence."),
             interactive=True,
         )
-        feature_precision = gr.Radio(
-            label=_("Feature Precision"),
-            info=_("How the extracted embeddings are stored. fp16 halves the cache on disk."),
-            choices=["fp32", "fp16"],
-            value="fp32",
-            interactive=True,
-        )
+        if not vocoder_only:
+            feature_precision = gr.Radio(
+                label=_("Feature Precision"),
+                info=_("How the extracted embeddings are stored. fp16 halves disk size; int8 halves it again via per-channel quantization (~0.99995 cosine similarity)."),
+                choices=["fp32", "fp16", "int8"],
+                value="fp32",
+                interactive=True,
+            )
         extract_button = gr.Button(_("Extract Features"), variant="primary")
         extract_output = gr.Textbox(
             label=_("Output Information"),
@@ -838,11 +857,20 @@ def _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=False):
             interactive=False,
         )
 
-    extract_button.click(
-        fn=run_rectified_extract_script,
-        inputs=[model_name, f0_method, cpu_threads, gpu, embedder_model, include_mutes, feature_precision],
-        outputs=[extract_output],
-    )
+    if vocoder_only:
+        extract_button.click(
+            fn=lambda name, f0, threads, gpus, mutes: run_rectified_extract_script(
+                name, f0, threads, gpus, catalog.NO_EMBEDDER, mutes, "fp32"
+            ),
+            inputs=[model_name, f0_method, cpu_threads, gpu, include_mutes],
+            outputs=[extract_output],
+        )
+    else:
+        extract_button.click(
+            fn=run_rectified_extract_script,
+            inputs=[model_name, f0_method, cpu_threads, gpu, embedder_model, include_mutes, feature_precision],
+            outputs=[extract_output],
+        )
 
 
 def rectified_training_tab():
@@ -954,10 +982,23 @@ def rectified_training_tab():
             value=True,
             interactive=True,
         )
+        flow_mean_two_phase = gr.Checkbox(
+            label=_("Two-phase MeanFlow (fast pretrain)"),
+            info=_("Train pure flow matching for the first 75% of the schedule (~35% faster, no extra CFG/MeanFlow passes), then turn on MeanFlow distillation for the final 25%."),
+            value=False,
+            interactive=True,
+            visible=True,
+        )
+        flow_mean.change(
+            fn=lambda enabled: gr.update(visible=bool(enabled)),
+            inputs=[flow_mean],
+            outputs=[flow_mean_two_phase],
+            show_progress="hidden",
+        )
         flow_version = gr.Radio(
             label=_("Flow version"),
-            info=_("v1 keeps legacy pretrain compatibility. v2 (default) enables dynamic timbre prototypes, frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss. v3 adds all 4 style-cloning pillars (phonation predictor, F0 style refiner, in-context reference mel + KV refiner, noisy bottleneck + duration predictor) paired with Nagi-STFT by default (nagi_stft_vae remains optional)."),
-            choices=["v1", "v2", "v3"],
+            info=_("v1 keeps legacy pretrain compatibility. v2 (default) enables dynamic timbre prototypes, frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss. v3 adds all 4 style-cloning pillars. v4 upgrades to Hourglass-DiT (100Hz->50Hz->100Hz), KV-cached reference encoder, per-block AdaLN-Zero, RMS-balanced Hourglass skip, FP16/BF16-safe QK-Norm, and stratified logit-normal t."),
+            choices=["v1", "v2", "v3", "v4"],
             value="v2",
             interactive=True,
         )
@@ -968,10 +1009,10 @@ def rectified_training_tab():
 
         def start_flow(name, epochs, save, batch, gpu_ids, pretrained, custom,
                        flow_path, vocoder_path, checkpoints, fresh, compile_backbone, compile_mode,
-                       feature_cache, mean_flow, flow_version):
+                       feature_cache, mean_flow, mean_flow_two_phase, flow_version):
             if catalog.experiment_embedder(name) == catalog.NO_EMBEDDER:
                 return _("{name} was extracted without an embedder, for the vocoder alone. "
-                         "Extract it again with contentvec or spin_v2 to train a flow.").format(name=name)
+                         "Extract it again with contentvec, spin_v2, or kotovec to train a flow.").format(name=name)
             if pretrained and not custom:
                 # The pretrain has to match the features the experiment was extracted with.
                 embedder = catalog.experiment_embedder(name)
@@ -1003,6 +1044,7 @@ def rectified_training_tab():
                 torch_compile_mode=compile_mode,
                 feature_cache=feature_cache,
                 mean_flow=mean_flow,
+                mean_flow_two_phase=bool(mean_flow and mean_flow_two_phase),
                 flow_version=flow_version,
             )
 
@@ -1010,7 +1052,7 @@ def rectified_training_tab():
             start_flow,
             [model_name, flow_epochs, flow_save, flow_batch, gpu, flow_pretrained,
              flow_custom, custom_flow, custom_vocoder, flow_checkpoints,
-             flow_fresh, flow_compile, flow_compile_mode, flow_cache, flow_mean, flow_version],
+             flow_fresh, flow_compile, flow_compile_mode, flow_cache, flow_mean, flow_mean_two_phase, flow_version],
         )
 
     with gr.Tab(f"4. {_('Index')}"):
@@ -1125,7 +1167,7 @@ def rectified_training_tab():
 def rectified_vocoder_tab():
     model_name, refresh_button, cpu_threads, gpu = _experiment("example-rectified-vocoder")
     dataset_path = _preprocess_tab(model_name, cpu_threads)
-    _extraction_tab(model_name, cpu_threads, gpu, allow_no_embedder=True)
+    _extraction_tab(model_name, cpu_threads, gpu, vocoder_only=True)
 
     with gr.Tab(f"3. {_('Vocoder')}"):
         gr.Markdown(

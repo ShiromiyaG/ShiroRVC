@@ -37,9 +37,10 @@ class WeightEMA:
     #: Do not raise it on the intuition that longer is smoother.
     DEFAULT_DECAY = 0.999
 
-    def __init__(self, model, decay: float = DEFAULT_DECAY, warmup: bool = True):
+    def __init__(self, model, decay: float = DEFAULT_DECAY, warmup: bool = True, power_gamma: float | None = None):
         self.decay = min(1.0, max(0.0, float(decay)))
         self.warmup = bool(warmup)
+        self.power_gamma = None if power_gamma is None else max(0.0, float(power_gamma))
         self.updates = 0
 
         state = _unwrap(model).state_dict()
@@ -78,6 +79,12 @@ class WeightEMA:
         """
         if not self.warmup or self.updates < 1:
             return self.decay
+        if self.power_gamma is not None:
+            if self.updates <= 1:
+                return 0.0
+            # Karras et al. EDM2 Power-Function EMA: beta_t = (1 - 1/t)^(gamma + 1),
+            # clamped by self.decay so effective EMA horizon grows proportionally with step t.
+            return min(self.decay, (1.0 - 1.0 / self.updates) ** (self.power_gamma + 1.0))
         return min(self.decay, 1.0 - 1.0 / self.updates)
 
     @torch.no_grad()

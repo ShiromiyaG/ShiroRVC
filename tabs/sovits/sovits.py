@@ -457,8 +457,8 @@ def sovits_training_tab():
             cut_preprocess = gr.Radio(
                 label=_("Audio cutting"),
                 info=_(AUDIO_FILE_SLICING_INFO),
-                choices=["Skip", "Simple", "Automatic", "New Automatic"],
-                value="New Automatic",
+                choices=["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"],
+                value="Smart Automatic",
                 interactive=True,
             )
         with gr.Row():
@@ -550,8 +550,8 @@ def sovits_training_tab():
         with gr.Row():
             feature_precision = gr.Radio(
                 label=_("Feature Precision"),
-                info=_("How the extracted embeddings are stored (fp32 keeps retrieval index crisp; fp16 halves disk size)."),
-                choices=["fp32", "fp16"],
+                info=_("How the extracted embeddings are stored (fp32 keeps retrieval index crisp; fp16 halves disk size; int8 halves it again via per-channel quantization)."),
+                choices=["fp32", "fp16", "int8"],
                 value="fp32",
                 interactive=True,
             )

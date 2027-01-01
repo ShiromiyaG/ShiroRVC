@@ -202,7 +202,7 @@ def inference_options(overrides: dict | None = None) -> list:
         ),
         click.option(
             "--embedder_model",
-            type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"]),
+            type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x", "kotovec"]),
             default='contentvec_tta2x',
             show_default=True,
             help="Choose the model used for generating speaker embeddings.",
@@ -341,13 +341,15 @@ _PREPROCESS_SETTINGS = [
     ),
     click.option(
         "--cut_preprocess",
-        type=click.Choice(["Skip", "Simple", "Automatic", "New Automatic"]),
-        default='New Automatic',
+        type=click.Choice(["Skip", "Simple", "Automatic", "New Automatic", "Smart Automatic"]),
+        default='Smart Automatic',
         show_default=True,
         help=(
             "How to cut the dataset into segments. 'Automatic' finds silence by "
-            "RMS energy; 'New Automatic' uses FireRedVAD, which decides from the "
-            "audio rather than its level and needs its weights downloaded."
+            "RMS energy; 'New Automatic' uses FireRedVAD; 'Smart Automatic' uses "
+            "adaptive RMS without neural VAD, keeping phrases <= 8 s whole (0 overlap), "
+            "cutting longer phrases at natural energy valleys (0 overlap), and using "
+            "overlap only on uninterrupted voice > 8 s."
         ),
     ),
     click.option(
@@ -441,7 +443,7 @@ _EXTRACT_HEAD = [
 _EXTRACT_TAIL = [
     click.option(
         "--embedder_model",
-        type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"]),
+        type=click.Choice(["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x", "kotovec"]),
         default='contentvec_tta2x',
         show_default=True,
         help="Choose the model used for generating speaker embeddings.",
@@ -455,10 +457,10 @@ _EXTRACT_TAIL = [
     ),
     click.option(
         "--feature_precision",
-        type=click.Choice(["fp32", "fp16"]),
+        type=click.Choice(["fp32", "fp16", "int8"]),
         default="fp32",
         show_default=True,
-        help="Precision the extracted embeddings are stored at. fp32 doubles the feature cache on disk but keeps the retrieval index free of a quantisation floor; fp16 halves it. Either can be read back without re-extracting.",
+        help="Precision the extracted embeddings are stored at. fp32 doubles the feature cache on disk but keeps the retrieval index free of a quantisation floor; fp16 halves it; int8 halves fp16 again via per-channel symmetric quantization (~0.99995 cosine similarity). Any of them can be read back without re-extracting.",
     ),
 ]
 EXTRACT_OWN = [
@@ -676,7 +678,8 @@ RECTIFIED_TRAIN_FLOW_OWN = [
     ),
     click.option("--feature_cache", type=click.BOOL, default=True, show_default=True, help="Write the features and the augmented copies to logs/<model>/flow_cache once and train from them, in batches of whole clips. Off augments as it goes, in fixed segments, and writes nothing."),
     click.option("--mean_flow", type=click.BOOL, default=True, show_default=True, help="Also train the mean velocity (MeanFlow), which inference then takes in any number of steps, one included. A resumed run keeps what it started with."),
-    click.option("--flow_version", type=click.Choice(["v1", "v2", "v3"]), default="v2", show_default=True, help="Flow architecture version: v1 (legacy pretrain compatibility), v2 (default: dynamic timbre prototypes, frame AdaLN, RoPE attention, prosody deltas, contrast bands, logit-normal t, and mel-delta loss), or v3 (v2 + all 4 style-cloning pillars, compatible with v2 vocoders)."),
+    click.option("--mean_flow_two_phase", type=click.BOOL, default=False, show_default=True, help="Fast two-phase MeanFlow pretraining: train pure flow matching for the first 75% of the schedule (~35% faster), then activate MeanFlow distillation for the final 25%."),
+    click.option("--flow_version", type=click.Choice(["v1", "v2", "v3", "v4"]), default="v2", show_default=True, help="Flow architecture version: v1 (legacy), v2 (default), v3 (4 style-cloning pillars), or v4 (Hourglass-DiT 100Hz->50Hz->100Hz, KV-cached ref encoder, per-block AdaLN-Zero, RMS-balanced skip, QK-Norm FP16/BF16-safe, stratified logit-normal t)."),
 ]
 
 # ---- rectified_preprocess / rectified_extract ----

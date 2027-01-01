@@ -92,9 +92,9 @@ def load_audio_16k(file):
 def load_audio(file, sample_rate):
     try:
         file = file.strip(" ").strip('"').strip("\n").strip('"').strip(" ")
-        audio, sr = sf.read(file)
-        if len(audio.shape) > 1:
-            audio = librosa.to_mono(audio.T)
+        audio, sr = sf.read(file, dtype="float32", always_2d=False)
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1, dtype=np.float32)
         if sr != sample_rate:
             audio = librosa.resample(
                 audio, orig_sr=sr, target_sr=sample_rate, res_type="soxr_vhq"
@@ -102,7 +102,7 @@ def load_audio(file, sample_rate):
     except Exception as error:
         raise RuntimeError(f"An error occurred loading the audio: {error}")
 
-    return audio.flatten()
+    return audio.reshape(-1)
 
 
 def load_audio_ffmpeg(
@@ -114,12 +114,28 @@ def load_audio_ffmpeg(
 
     Resampling goes through :data:`RESAMPLE_FILTER` rather than ffmpeg's
     default, which makes this path strictly better than the librosa one instead
-    of strictly worse.
+    of strictly worse.  When ``source`` is already at ``sample_rate`` in a
+    container ``soundfile`` reads natively (WAV/FLAC/OGG), it decodes directly
+    in-process instead of spawning ``ffmpeg`` for a no-op resample.
     """
     if isinstance(source, str):
         source = source.strip(" ").strip('"').strip("\n").strip('"').strip(" ")
         if not os.path.exists(source):
             raise FileNotFoundError(f"The audio file was not found at the provided path: {source}")
+
+        try:
+            info = sf.info(source)
+        except Exception:
+            info = None
+        if info is not None and info.samplerate == sample_rate:
+            try:
+                audio, sr = sf.read(source, dtype="float32", always_2d=False)
+                if sr == sample_rate:
+                    if audio.ndim > 1:
+                        audio = audio.mean(axis=1, dtype=np.float32)
+                    return audio.reshape(-1)
+            except Exception:
+                pass
 
         try:
             out, err = (

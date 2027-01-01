@@ -41,8 +41,9 @@ RECTIFIED_FLOW_PRETRAINS = {
     "contentvec_tta2x": "pretrain_flow_contentvec.pth",
     "spin_v2": "pretrain_flow_spin_v2.pth",
     "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
+    "kotovec": "pretrain_flow_kotovec.pth",
 }
-#: Default rectified-flow pretrain filenames keyed by flow version (``v1``, ``v2``, ``v3``).
+#: Default rectified-flow pretrain filenames keyed by flow version (``v1``, ``v2``, ``v3``, ``v4``).
 RECTIFIED_FLOW_PRETRAINS_BY_VERSION = {
     "v1": RECTIFIED_FLOW_PRETRAINS,
     "v2": {
@@ -50,12 +51,21 @@ RECTIFIED_FLOW_PRETRAINS_BY_VERSION = {
         "contentvec_tta2x": "flow_v2_contentvec_pretrain.pth",
         "spin_v2": "pretrain_flow_spin_v2.pth",
         "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
+        "kotovec": "flow_v2_kotovec_pretrain.pth",
     },
     "v3": {
         "contentvec": "flow_v3_contentvec_pretrain.pth",
         "contentvec_tta2x": "flow_v3_contentvec_pretrain.pth",
         "spin_v2": "pretrain_flow_spin_v2.pth",
         "spin_v2_tta2x": "pretrain_flow_spin_v2.pth",
+        "kotovec": "flow_v3_kotovec_pretrain.pth",
+    },
+    "v4": {
+        "contentvec": "flow_v4_contentvec_pretrain.pth",
+        "contentvec_tta2x": "flow_v4_contentvec_pretrain.pth",
+        "spin_v2": "flow_v4_spin_v2_pretrain.pth",
+        "spin_v2_tta2x": "flow_v4_spin_v2_pretrain.pth",
+        "kotovec": "flow_v4_kotovec_pretrain.pth",
     },
 }
 #: Rectified flow pretrains currently published in ShiroRVC-Resources.
@@ -73,6 +83,7 @@ EMBEDDER_UPSAMPLE_FACTORS = {
     "contentvec_tta2x": 1,
     "spin_v2": 2,
     "spin_v2_tta2x": 1,
+    "kotovec": 1,
 }
 #: Hop of each embedder in 16 kHz samples.
 EMBEDDER_HOPS_16K = {
@@ -80,6 +91,7 @@ EMBEDDER_HOPS_16K = {
     "contentvec_tta2x": 160,
     "spin_v2": 320,
     "spin_v2_tta2x": 160,
+    "kotovec": 160,
 }
 #: Feature-space family for pretrain compatibility; ``*_tta2x`` runs the base
 #: checkpoint with 2x TTA, so it shares that checkpoint's feature space.
@@ -88,6 +100,7 @@ EMBEDDER_FAMILIES = {
     "contentvec_tta2x": "contentvec",
     "spin_v2": "spin_v2",
     "spin_v2_tta2x": "spin_v2",
+    "kotovec": "kotovec",
 }
 
 
@@ -364,6 +377,14 @@ def list_experiment_speakers(model_name: str, logs_dir: Path = LOGS_DIR) -> list
     if not feature_dir.is_dir():
         return []
     found = set()
+    meta_path = feature_dir / "shard_meta.json"
+    if meta_path.is_file():
+        try:
+            with open(meta_path, encoding="utf-8") as handle:
+                for sid in json.load(handle).get("speakers", ()):
+                    found.add(int(sid))
+        except (OSError, ValueError):
+            pass
     for entry in feature_dir.iterdir():
         if entry.suffix != ".npy":
             continue

@@ -159,7 +159,6 @@ def generate_filelist(
     gt_wavs_dir = os.path.join(model_path, "sliced_audios")
     feature_dir = os.path.join(model_path, f"extracted")
 
-    f0_dir, f0nsf_dir = None, None
     f0_dir = os.path.join(model_path, "f0")
     f0nsf_dir = os.path.join(model_path, "f0_voiced")
 
@@ -172,6 +171,8 @@ def generate_filelist(
         return os.path.splitext(name)[0]
 
     def _by_stem(directory: str) -> dict:
+        if not os.path.isdir(directory):
+            return {}
         return {_stem(name): name for name in os.listdir(directory)}
 
     gt_wavs_by_stem = _by_stem(gt_wavs_dir)
@@ -181,17 +182,19 @@ def generate_filelist(
     # only the vocoder reads such a filelist, and it never opens them.
     use_embedder = embedder_model != NO_EMBEDDER
     if use_embedder:
-        feature_by_stem = _by_stem(feature_dir)
+        from rvc.lib.feature_io import list_feature_stems
+
+        feature_by_stem = {stem: f"{stem}.npy" for stem in list_feature_stems(feature_dir)}
     else:
         feature_by_stem = {stem: f"{stem}.npy" for stem in gt_wavs_by_stem}
 
     # Pair by clip name rather than by list position: a clip that failed one of
     # the extraction passes leaves a hole, and index pairing would silently
     # marry every later clip's audio to another clip's pitch.
+    # Coarse ``f0/`` is optional (computed on the fly from ``f0_voiced/`` when absent).
     complete = sorted(
         set(gt_wavs_by_stem)
         & set(feature_by_stem)
-        & set(f0_by_stem)
         & set(f0nsf_by_stem)
     )
     incomplete = sorted(set(gt_wavs_by_stem) - set(complete))
@@ -213,22 +216,30 @@ def generate_filelist(
     mute_base_path = os.path.join(LOGS_DIR, mute_folder)
 
     sids = []
-    
+    sids_seen = set()
+
+    gt_wavs_rel = relative_to_root(gt_wavs_dir).rstrip("/")
+    feature_rel = relative_to_root(feature_dir).rstrip("/")
+    f0_rel = relative_to_root(f0_dir).rstrip("/")
+    f0nsf_rel = relative_to_root(f0nsf_dir).rstrip("/")
+
     for stem in complete:
         gt_wavs_file = gt_wavs_by_stem[stem]
         feature_file = feature_by_stem[stem]
-        f0_file = f0_by_stem[stem]
         f0nsf_file = f0nsf_by_stem[stem]
+        f0nsf_entry = f"{f0nsf_rel}/{f0nsf_file}"
+        f0_entry = f"{f0_rel}/{f0_by_stem[stem]}" if stem in f0_by_stem else f0nsf_entry
         sid = gt_wavs_file.split("_")[0]
-        if sid not in sids:
+        if sid not in sids_seen:
+            sids_seen.add(sid)
             sids.append(sid)
         options.append(
             "|".join(
                 (
-                    relative_to_root(os.path.join(gt_wavs_dir, gt_wavs_file)),
-                    relative_to_root(os.path.join(feature_dir, feature_file)),
-                    relative_to_root(os.path.join(f0_dir, f0_file)),
-                    relative_to_root(os.path.join(f0nsf_dir, f0nsf_file)),
+                    f"{gt_wavs_rel}/{gt_wavs_file}",
+                    f"{feature_rel}/{feature_file}",
+                    f0_entry,
+                    f0nsf_entry,
                     sid,
                 )
             )
@@ -239,19 +250,27 @@ def generate_filelist(
         # entry each per speaker.  The shared digital-zero clip is only the
         # fallback for when they are missing (a failed embedding pass).
         mute_clips = generated_mutes(model_path, use_embedder)[:include_mutes]
-        if not mute_clips:
+        if not mute_clips and embedder_model == "kotovec":
+            warning(
+                "No generated mute clips found for kotovec; skipping shared mute "
+                "fallback (shared digital-silence assets are 768-dim).",
+                tag="[EXTRACT]",
+            )
+        elif not mute_clips:
             warning(
                 "No generated mute clips found; using the shared digital-silence "
                 "mute instead.",
                 tag="[EXTRACT]",
             )
             mute_audio_path = ensure_mute_audio(mute_base_path, sample_rate)
+            mute_f0_voiced = os.path.join(mute_base_path, "f0_voiced", "mute.wav.npy")
+            mute_f0_legacy = os.path.join(mute_base_path, "f0", "mute.wav.npy")
             mute_clips = [
                 (
                     mute_audio_path,
                     os.path.join(mute_base_path, "extracted", "mute.npy"),
-                    os.path.join(mute_base_path, "f0", "mute.wav.npy"),
-                    os.path.join(mute_base_path, "f0_voiced", "mute.wav.npy"),
+                    mute_f0_legacy if os.path.isfile(mute_f0_legacy) else mute_f0_voiced,
+                    mute_f0_voiced,
                 )
             ] * include_mutes
 

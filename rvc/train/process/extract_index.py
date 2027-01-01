@@ -176,10 +176,11 @@ def available_speakers(exp_dir):
     feature_dir = os.path.join(exp_dir, "extracted")
     if not os.path.isdir(feature_dir):
         return []
+    from rvc.lib.feature_io import list_feature_stems
+
     found = {
-        speaker_of(name)
-        for name in os.listdir(feature_dir)
-        if name.endswith(".npy")
+        speaker_of(f"{stem}.npy")
+        for stem in list_feature_stems(feature_dir)
     }
     return sorted(sid for sid in found if sid is not None)
 
@@ -201,16 +202,16 @@ def _load_features(feature_dir, audio_dir, speaker_id=None, feature_hop_16k=FEAT
     dropped_silence = 0
     dropped_nonfinite = 0
 
-    for utt_id, name in enumerate(sorted(os.listdir(feature_dir))):
-        if not name.endswith(".npy"):
-            continue
+    from rvc.lib.feature_io import list_feature_stems, load_feature_npy
+
+    feature_names = sorted(f"{stem}.npy" for stem in list_feature_stems(feature_dir))
+    for utt_id, name in enumerate(feature_names):
         if speaker_id is not None and speaker_of(name) != speaker_id:
             continue
-        array = np.load(os.path.join(feature_dir, name), allow_pickle=False)
+        array = load_feature_npy(os.path.join(feature_dir, name))
         if array.ndim != 2 or array.shape[0] == 0:
             warning(f"Skipping {name}: unexpected shape {array.shape}.", tag="[INDEX]")
             continue
-        array = np.asarray(array, dtype=np.float32)
 
         keep = np.isfinite(array).all(axis=1)
         dropped_nonfinite += int((~keep).sum())

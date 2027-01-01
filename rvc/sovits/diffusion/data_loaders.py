@@ -172,8 +172,10 @@ class AudioDataset(Dataset):
                 aug_mel = torch.from_numpy(aug_mel).to(device)
                 self.pitch_aug_dict[name_ext] = keyshift
 
+                from rvc.lib.feature_io import load_soft_tensor
+
                 path_units = name_ext + ".soft.pt"
-                units = torch.load(path_units, weights_only=False).float().to(device)
+                units = load_soft_tensor(path_units).to(device)
                 units = units[0]  
                 units = repeat_expand_2d(units,f0.size(0),unit_interpolate_mode).transpose(0,1)
                 
@@ -244,7 +246,9 @@ class AudioDataset(Dataset):
 
         units = data_buffer.get('units')
         if units is None:
-            units = torch.load(name_ext + ".soft.pt", weights_only=False)[0]
+            from rvc.lib.feature_io import load_soft_tensor
+
+            units = load_soft_tensor(name_ext + ".soft.pt")[0]
             units = repeat_expand_2d(units, f0.size(0), self.unit_interpolate_mode).transpose(0, 1)
         units = units[start_frame : start_frame + units_frame_len]
 

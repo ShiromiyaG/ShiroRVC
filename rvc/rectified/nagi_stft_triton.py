@@ -1338,3 +1338,185 @@ def phase_relations(
     return _FusedPhaseRelations.apply(
         spec_norm.real, spec_norm.imag, own_1d.real, own_1d.imag, compression, phase_floor
     )
+
+
+# ---------------------------------------------------------------------------
+# 9. Fused Refiner2D v2 Output (4-channel angle rotation + sub-F0 residual mask)
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _refiner_v2_out_fwd(
+    pr_ptr,
+    pi_ptr,
+    out_ptr,
+    mask_ptr,
+    yr_ptr,
+    yi_ptr,
+    S,
+    max_log_scale,
+    max_residual,
+    BLOCK: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    s = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    valid = s < S
+    p_idx = b * S + s
+    pr = tl.load(pr_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    pi = tl.load(pi_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    sub_m = tl.load(mask_ptr + p_idx, mask=valid, other=1.0).to(tl.float32)
+
+    o_base = b * 4 * S + s
+    o0 = tl.load(out_ptr + o_base + 0 * S, mask=valid, other=0.0).to(tl.float32)
+    o1 = tl.load(out_ptr + o_base + 1 * S, mask=valid, other=0.0).to(tl.float32)
+    o2 = tl.load(out_ptr + o_base + 2 * S, mask=valid, other=0.0).to(tl.float32)
+    o3 = tl.load(out_ptr + o_base + 3 * S, mask=valid, other=0.0).to(tl.float32)
+
+    t0 = libdevice.tanh(o0)
+    scale = tl.exp(max_log_scale * t0)
+    t1 = libdevice.tanh(o1)
+    theta = 3.141592653589793 * t1
+    cr = tl.cos(theta)
+    ci = tl.sin(theta)
+
+    # prior * scale * (cr + j ci)
+    mr = scale * (pr * cr - pi * ci)
+    mi = scale * (pr * ci + pi * cr)
+
+    pmag = libdevice.hypot(pr, pi)
+    rs = (pmag + 1e-4) * max_residual * sub_m
+    t2 = libdevice.tanh(o2)
+    t3 = libdevice.tanh(o3)
+
+    tl.store(yr_ptr + p_idx, mr + rs * t2, mask=valid)
+    tl.store(yi_ptr + p_idx, mi + rs * t3, mask=valid)
+
+
+@triton.jit
+def _refiner_v2_out_bwd(
+    gyr_ptr,
+    gyi_ptr,
+    pr_ptr,
+    pi_ptr,
+    out_ptr,
+    mask_ptr,
+    gpr_ptr,
+    gpi_ptr,
+    go_ptr,
+    S,
+    max_log_scale,
+    max_residual,
+    BLOCK: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    s = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    valid = s < S
+    p_idx = b * S + s
+
+    gyr = tl.load(gyr_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    gyi = tl.load(gyi_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    pr = tl.load(pr_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    pi = tl.load(pi_ptr + p_idx, mask=valid, other=0.0).to(tl.float32)
+    sub_m = tl.load(mask_ptr + p_idx, mask=valid, other=1.0).to(tl.float32)
+
+    o_base = b * 4 * S + s
+    o0 = tl.load(out_ptr + o_base + 0 * S, mask=valid, other=0.0).to(tl.float32)
+    o1 = tl.load(out_ptr + o_base + 1 * S, mask=valid, other=0.0).to(tl.float32)
+    o2 = tl.load(out_ptr + o_base + 2 * S, mask=valid, other=0.0).to(tl.float32)
+    o3 = tl.load(out_ptr + o_base + 3 * S, mask=valid, other=0.0).to(tl.float32)
+
+    t0 = libdevice.tanh(o0)
+    scale = tl.exp(max_log_scale * t0)
+    t1 = libdevice.tanh(o1)
+    theta = 3.141592653589793 * t1
+    cr = tl.cos(theta)
+    ci = tl.sin(theta)
+
+    # rot_p = pr * cr - pi * ci + j (pr * ci + pi * cr)
+    rpr = pr * cr - pi * ci
+    rpi = pr * ci + pi * cr
+
+    # d/do0
+    d_scale = gyr * rpr + gyi * rpi
+    go0 = d_scale * scale * max_log_scale * (1.0 - t0 * t0)
+
+    # d/dtheta = scale * (gyr * (-rpi) + gyi * rpr)
+    d_theta = scale * (gyi * rpr - gyr * rpi)
+    go1 = d_theta * 3.141592653589793 * (1.0 - t1 * t1)
+
+    # d/do2, d/do3
+    pmag = libdevice.hypot(pr, pi)
+    rs = (pmag + 1e-4) * max_residual * sub_m
+    t2 = libdevice.tanh(o2)
+    t3 = libdevice.tanh(o3)
+    go2 = gyr * rs * (1.0 - t2 * t2)
+    go3 = gyi * rs * (1.0 - t3 * t3)
+
+    # d/d(pr, pi) from multiplicative term + residual magnitude anchor
+    g_pmag = (gyr * t2 + gyi * t3) * max_residual * sub_m
+    inv_pmag = tl.where(pmag > 0.0, g_pmag / pmag, 0.0)
+    gpr = scale * (gyr * cr + gyi * ci) + inv_pmag * pr
+    gpi = scale * (-gyr * ci + gyi * cr) + inv_pmag * pi
+
+    tl.store(gpr_ptr + p_idx, gpr, mask=valid)
+    tl.store(gpi_ptr + p_idx, gpi, mask=valid)
+    tl.store(go_ptr + o_base + 0 * S, go0, mask=valid)
+    tl.store(go_ptr + o_base + 1 * S, go1, mask=valid)
+    tl.store(go_ptr + o_base + 2 * S, go2, mask=valid)
+    tl.store(go_ptr + o_base + 3 * S, go3, mask=valid)
+
+
+class _FusedRefinerV2Output(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        pr: torch.Tensor,
+        pi: torch.Tensor,
+        out: torch.Tensor,
+        sub_mask: torch.Tensor,
+        max_log_scale: float,
+        max_residual: float,
+    ):
+        pr = pr.float().contiguous()
+        pi = pi.float().contiguous()
+        out = out.float().contiguous()
+        sub_mask = sub_mask.float().contiguous()
+        b, f_dim, t_dim = pr.shape
+        s = f_dim * t_dim
+        yr = torch.empty_like(pr)
+        yi = torch.empty_like(pi)
+        _refiner_v2_out_fwd[(b, triton.cdiv(s, BLOCK_S))](
+            pr, pi, out, sub_mask, yr, yi, s, float(max_log_scale), float(max_residual), BLOCK=BLOCK_S
+        )
+        ctx.save_for_backward(pr, pi, out, sub_mask)
+        ctx.params = (float(max_log_scale), float(max_residual))
+        return yr, yi
+
+    @staticmethod
+    def backward(ctx, gyr: torch.Tensor, gyi: torch.Tensor):
+        pr, pi, out, sub_mask = ctx.saved_tensors
+        gyr = gyr.float().contiguous()
+        gyi = gyi.float().contiguous()
+        b, f_dim, t_dim = pr.shape
+        s = f_dim * t_dim
+        gpr = torch.empty_like(pr)
+        gpi = torch.empty_like(pi)
+        go = torch.empty_like(out)
+        max_log_scale, max_residual = ctx.params
+        _refiner_v2_out_bwd[(b, triton.cdiv(s, BLOCK_S))](
+            gyr, gyi, pr, pi, out, sub_mask, gpr, gpi, go, s, max_log_scale, max_residual, BLOCK=BLOCK_S
+        )
+        return gpr, gpi, go, None, None, None
+
+
+def refiner_v2_output(
+    prior_spec: torch.Tensor,
+    out: torch.Tensor,
+    sub_f0_mask: torch.Tensor,
+    max_log_scale: float,
+    max_residual: float,
+) -> torch.Tensor:
+    yr, yi = _FusedRefinerV2Output.apply(
+        prior_spec.real, prior_spec.imag, out, sub_f0_mask, max_log_scale, max_residual
+    )
+    return torch.complex(yr, yi)

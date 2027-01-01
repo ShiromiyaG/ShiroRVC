@@ -31,14 +31,22 @@ except ImportError:
 MAX_LOG_RATE = 0.35
 
 
+_HANN_KERNEL_CACHE: dict[tuple[int, str, int | None], torch.Tensor] = {}
+
+
 def smooth_1d(x: torch.Tensor, mask: torch.Tensor, kernel_size: int = 21) -> torch.Tensor:
     """Masked Hann-window 1D smoothing for ``x`` ``[B, T]`` with ``mask`` ``[B, 1, T]`` or ``[B, T]``."""
     m = mask.squeeze(1) if mask.dim() == 3 else mask
     m = m.to(dtype=x.dtype)
     k = max(3, int(kernel_size) | 1)
     pad = k // 2
-    window = torch.hann_window(k + 2, device=x.device, dtype=torch.float32)[1:-1]
-    window = (window / window.sum()).view(1, 1, k)
+    key = (k, x.device.type, x.device.index)
+    window = _HANN_KERNEL_CACHE.get(key)
+    if window is None:
+        window = torch.hann_window(k + 2, device=x.device, dtype=torch.float32)[1:-1]
+        window = (window / window.sum()).view(1, 1, k)
+        if not torch.compiler.is_compiling():
+            _HANN_KERNEL_CACHE[key] = window
     xf = (x * m).float().unsqueeze(1)
     mf = m.float().unsqueeze(1)
     num = F.conv1d(F.pad(xf, (pad, pad), mode="replicate"), window)
@@ -103,9 +111,10 @@ class PhonationPredictor(nn.Module):
         energy_macro: torch.Tensor,
         voice: torch.Tensor,
         mask: torch.Tensor,
+        f0_decomp: Optional[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         m = mask.squeeze(1)
-        macro_f0, _, voiced = macro_log_f0(f0, mask)
+        macro_f0, _, voiced = macro_log_f0(f0, mask) if f0_decomp is None else f0_decomp
         aux = torch.stack((macro_f0, voiced, energy_macro * m), dim=1).to(content_h.dtype)
         x = self.in_proj(torch.cat((content_h, aux), dim=1)) * mask
         v = _pool_voice(voice, mask)
@@ -209,8 +218,9 @@ class F0StyleRefiner(nn.Module):
         voice: torch.Tensor,
         mask: torch.Tensor,
         generator=None,
+        f0_decomp: Optional[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
     ) -> torch.Tensor:
-        macro_f0, micro, voiced = macro_log_f0(f0, mask)
+        macro_f0, micro, voiced = macro_log_f0(f0, mask) if f0_decomp is None else f0_decomp
         v_mask = voiced.unsqueeze(1)
         batch = f0.shape[0]
         cond_h, voice_h = self._build_cond(content_h, macro_f0, voiced, energy_macro, voice, mask)
@@ -350,7 +360,12 @@ class ReferenceCrossAttentionBlock(nn.Module):
         """``x`` [B, T, C], ``ref_kv`` [B, S, C], ``mask`` [B, T, 1], ``ref_valid`` [B, S] bool."""
         batch, seq_len, channels = x.shape
         ref_len = ref_kv.shape[1]
-        use_triton = _flow_triton is not None and x.is_cuda and channels <= 4096
+        use_triton = (
+            _flow_triton is not None
+            and x.is_cuda
+            and channels <= 4096
+            and not torch.compiler.is_compiling()
+        )
         gate = None
         if self.modulation is not None and embedding is not None:
             shift, scale, gate = self.modulation(F.silu(embedding)).chunk(3, dim=-1)
@@ -471,10 +486,17 @@ class DurationStylePredictor(nn.Module):
         left_c = left.unsqueeze(-1).expand(-1, -1, inputs.content.shape[-1])
         right_c = right.unsqueeze(-1).expand(-1, -1, inputs.content.shape[-1])
         content = torch.gather(inputs.content, 1, left_c) * (1.0 - w_c) + torch.gather(inputs.content, 1, right_c) * w_c
+        sw = inputs.speaker_weights
+        if sw is not None and sw.dim() == 3:
+            w_sw = w.unsqueeze(-1).to(sw.dtype)
+            left_sw = left.unsqueeze(-1).expand(-1, -1, sw.shape[-1])
+            right_sw = right.unsqueeze(-1).expand(-1, -1, sw.shape[-1])
+            sw = torch.gather(sw, 1, left_sw) * (1.0 - w_sw) + torch.gather(sw, 1, right_sw) * w_sw
         return inputs._replace(
             content=content,
             f0=_interp_f0(inputs.f0),
             energy=_interp_1d(inputs.energy),
             breathiness=_interp_1d(inputs.breathiness),
             tension=_interp_1d(inputs.tension),
+            speaker_weights=sw,
         )

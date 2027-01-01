@@ -1138,3 +1138,347 @@ def rope_flash_attn(
     split_t: int = 0,
 ) -> torch.Tensor:
     return _FusedRoPEFlashAttn.apply(q, k, v, valid, int(split_t))
+
+
+# ---------------------------------------------------------------------------
+# 7. Fused SwiGLU  (x [..., 2C] -> silu(a) * b [..., C])  (Flow v4)
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _swiglu_fwd(x_ptr, y_ptr, C, BLOCK: tl.constexpr):
+    m = tl.program_id(0).to(tl.int64)
+    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = c < C
+    x_row = m * (2 * C)
+    a = tl.load(x_ptr + x_row + c, mask=mask, other=0.0).to(tl.float32)
+    b = tl.load(x_ptr + x_row + C + c, mask=mask, other=0.0).to(tl.float32)
+    sig = tl.sigmoid(a)
+    y = (a * sig) * b
+    tl.store(y_ptr + m * C + c, y.to(y_ptr.dtype.element_ty), mask=mask)
+
+
+@triton.jit
+def _swiglu_bwd(gy_ptr, x_ptr, gx_ptr, C, BLOCK: tl.constexpr):
+    m = tl.program_id(0).to(tl.int64)
+    c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = c < C
+    x_row = m * (2 * C)
+    gy = tl.load(gy_ptr + m * C + c, mask=mask, other=0.0).to(tl.float32)
+    a = tl.load(x_ptr + x_row + c, mask=mask, other=0.0).to(tl.float32)
+    b = tl.load(x_ptr + x_row + C + c, mask=mask, other=0.0).to(tl.float32)
+    sig = tl.sigmoid(a)
+    silu_a = a * sig
+    ga = gy * b * (sig * (1.0 + a * (1.0 - sig)))
+    gb = gy * silu_a
+    tl.store(gx_ptr + x_row + c, ga.to(gx_ptr.dtype.element_ty), mask=mask)
+    tl.store(gx_ptr + x_row + C + c, gb.to(gx_ptr.dtype.element_ty), mask=mask)
+
+
+class _FusedSwiGLU(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor):
+        x = x.contiguous()
+        c = x.shape[-1] // 2
+        m = x.numel() // (2 * c)
+        y = torch.empty((*x.shape[:-1], c), device=x.device, dtype=x.dtype)
+        _swiglu_fwd[(m, triton.cdiv(c, _BLOCK_GLU))](x, y, c, BLOCK=_BLOCK_GLU)
+        ctx.save_for_backward(x)
+        return y
+
+    @staticmethod
+    def backward(ctx, gy: torch.Tensor):
+        (x,) = ctx.saved_tensors
+        gy = gy.contiguous()
+        c = gy.shape[-1]
+        m = gy.numel() // c
+        gx = torch.empty_like(x)
+        _swiglu_bwd[(m, triton.cdiv(c, _BLOCK_GLU))](gy, x, gx, c, BLOCK=_BLOCK_GLU)
+        return gx
+
+
+def swiglu(x: torch.Tensor) -> torch.Tensor:
+    return _FusedSwiGLU.apply(x)
+
+
+# ---------------------------------------------------------------------------
+# 8. Fused Bounded RMS-AdaLN  (RMSNorm(x) * (1 + 2*tanh(0.5*(sc+osc))) + 4*tanh(0.25*(sh+osh)))
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _rms_adaln_bounded_fwd(
+    x_ptr,
+    sh_ptr,
+    sc_ptr,
+    osh_ptr,
+    osc_ptr,
+    y_ptr,
+    rstd_ptr,
+    T_DIM,
+    C,
+    sh_sb,
+    sh_st,
+    sc_sb,
+    sc_st,
+    eps,
+    BLOCK_C: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    t = tl.program_id(1).to(tl.int64)
+    c = tl.arange(0, BLOCK_C)
+    mask = c < C
+    row = (b * T_DIM + t) * C
+    xv = tl.load(x_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    ms = tl.sum(xv * xv, axis=0) / C
+    rstd = tl.math.rsqrt(ms + eps)
+    xn = xv * rstd
+    sh = tl.load(sh_ptr + b * sh_sb + t * sh_st + c, mask=mask, other=0.0).to(tl.float32)
+    osh = tl.load(osh_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    sc = tl.load(sc_ptr + b * sc_sb + t * sc_st + c, mask=mask, other=0.0).to(tl.float32)
+    osc = tl.load(osc_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    sh_b = 4.0 * libdevice.tanh(0.25 * (sh + osh))
+    sc_b = 2.0 * libdevice.tanh(0.5 * (sc + osc))
+    yv = xn + xn * sc_b + sh_b
+    tl.store(y_ptr + row + c, yv.to(y_ptr.dtype.element_ty), mask=mask)
+    tl.store(rstd_ptr + b * T_DIM + t, rstd)
+
+
+@triton.jit
+def _rms_adaln_bounded_bwd(
+    gy_ptr,
+    x_ptr,
+    sh_ptr,
+    osh_ptr,
+    sc_ptr,
+    osc_ptr,
+    rstd_ptr,
+    gx_ptr,
+    gsh_ptr,
+    gsc_ptr,
+    T_DIM,
+    C,
+    sh_sb,
+    sh_st,
+    sc_sb,
+    sc_st,
+    BLOCK_C: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    t = tl.program_id(1).to(tl.int64)
+    c = tl.arange(0, BLOCK_C)
+    mask = c < C
+    row = (b * T_DIM + t) * C
+    gy = tl.load(gy_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    xv = tl.load(x_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    sh = tl.load(sh_ptr + b * sh_sb + t * sh_st + c, mask=mask, other=0.0).to(tl.float32)
+    osh = tl.load(osh_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    sc = tl.load(sc_ptr + b * sc_sb + t * sc_st + c, mask=mask, other=0.0).to(tl.float32)
+    osc = tl.load(osc_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    rstd = tl.load(rstd_ptr + b * T_DIM + t)
+    xn = tl.where(mask, xv * rstd, 0.0)
+    th_sh = libdevice.tanh(0.25 * (sh + osh))
+    dsh_du = 1.0 - th_sh * th_sh
+    th = libdevice.tanh(0.5 * (sc + osc))
+    sc_b = 2.0 * th
+    dsc_du = 1.0 - th * th
+    gxn = tl.where(mask, gy + gy * sc_b, 0.0)
+    c2 = tl.sum(gxn * xn, axis=0) / C
+    gx = (gxn - xn * c2) * rstd
+    gsh = gy * dsh_du
+    gu = (gy * xn) * dsc_du
+    tl.store(gx_ptr + row + c, gx.to(gx_ptr.dtype.element_ty), mask=mask)
+    tl.store(gsh_ptr + row + c, gsh.to(gsh_ptr.dtype.element_ty), mask=mask)
+    tl.store(gsc_ptr + row + c, gu.to(gsc_ptr.dtype.element_ty), mask=mask)
+
+
+class _FusedRMSAdaLNBounded(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        shift: torch.Tensor,
+        scale: torch.Tensor,
+        off_shift: torch.Tensor,
+        off_scale: torch.Tensor,
+        eps: float,
+    ):
+        x = x.contiguous()
+        b, t, c = x.shape
+        if shift.stride(-1) != 1:
+            shift = shift.contiguous()
+        if scale.stride(-1) != 1:
+            scale = scale.contiguous()
+        off_shift = off_shift.contiguous()
+        off_scale = off_scale.contiguous()
+        sh_t = shift.shape[1]
+        sc_t = scale.shape[1]
+        sh_st = shift.stride(1) if sh_t > 1 else 0
+        sc_st = scale.stride(1) if sc_t > 1 else 0
+        block_c = triton.next_power_of_2(c)
+        y = torch.empty_like(x)
+        rstd = torch.empty((b, t), device=x.device, dtype=torch.float32)
+        _rms_adaln_bounded_fwd[(b, t)](
+            x, shift, scale, off_shift, off_scale, y, rstd, t, c,
+            shift.stride(0), sh_st, scale.stride(0), sc_st,
+            float(eps), BLOCK_C=block_c,
+        )
+        ctx.save_for_backward(x, shift, off_shift, scale, off_scale, rstd)
+        ctx.meta = (
+            sh_t, sc_t, shift.stride(0), sh_st, scale.stride(0), sc_st,
+            shift.dtype, scale.dtype, off_shift.dtype, off_scale.dtype, block_c,
+        )
+        return y
+
+    @staticmethod
+    def backward(ctx, gy: torch.Tensor):
+        x, shift, off_shift, scale, off_scale, rstd = ctx.saved_tensors
+        sh_t, sc_t, sh_sb, sh_st, sc_sb, sc_st, sh_dtype, sc_dtype, osh_dtype, osc_dtype, block_c = ctx.meta
+        gy = gy.contiguous()
+        b, t, c = x.shape
+        gx = torch.empty_like(x)
+        gsh_full = torch.empty((b, t, c), device=x.device, dtype=sh_dtype if sh_t > 1 else torch.float32)
+        gsc_full = torch.empty((b, t, c), device=x.device, dtype=sc_dtype if sc_t > 1 else torch.float32)
+        _rms_adaln_bounded_bwd[(b, t)](
+            gy, x, shift, off_shift, scale, off_scale, rstd, gx, gsh_full, gsc_full, t, c,
+            sh_sb, sh_st, sc_sb, sc_st, BLOCK_C=block_c,
+        )
+        g_osh = gsh_full.sum(dim=(0, 1), dtype=torch.float32).to(osh_dtype)
+        g_osc = gsc_full.sum(dim=(0, 1), dtype=torch.float32).to(osc_dtype)
+        gsh = gsh_full if sh_t > 1 else gsh_full.sum(dim=1, keepdim=True).to(sh_dtype)
+        gsc = gsc_full if sc_t > 1 else gsc_full.sum(dim=1, keepdim=True).to(sc_dtype)
+        return gx, gsh, gsc, g_osh, g_osc, None
+
+
+def rms_adaln_bounded(
+    x: torch.Tensor,
+    shift: torch.Tensor,
+    scale: torch.Tensor,
+    off_shift: torch.Tensor,
+    off_scale: torch.Tensor,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    return _FusedRMSAdaLNBounded.apply(x, shift, scale, off_shift, off_scale, float(eps))
+
+
+# ---------------------------------------------------------------------------
+# 9. Fused Bounded Gate + Residual + Mask  ((x + y * (1 + tanh(g+og))) * m)
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _gate_res_mask_bounded_fwd(
+    x_ptr,
+    y_ptr,
+    g_ptr,
+    og_ptr,
+    m_ptr,
+    o_ptr,
+    T_DIM,
+    C,
+    g_sb,
+    g_st,
+    BLOCK_C: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    t = tl.program_id(1).to(tl.int64)
+    c = tl.program_id(2) * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask = c < C
+    row = (b * T_DIM + t) * C
+    mv = tl.load(m_ptr + b * T_DIM + t).to(tl.float32)
+    xv = tl.load(x_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    yv = tl.load(y_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    gv = tl.load(g_ptr + b * g_sb + t * g_st + c, mask=mask, other=0.0).to(tl.float32)
+    og = tl.load(og_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    gb = libdevice.tanh(gv + og)
+    ov = (xv + yv + gb * yv) * mv
+    tl.store(o_ptr + row + c, ov.to(o_ptr.dtype.element_ty), mask=mask)
+
+
+@triton.jit
+def _gate_res_mask_bounded_bwd(
+    go_ptr,
+    y_ptr,
+    g_ptr,
+    og_ptr,
+    m_ptr,
+    gx_ptr,
+    gy_ptr,
+    gg_ptr,
+    T_DIM,
+    C,
+    g_sb,
+    g_st,
+    BLOCK_C: tl.constexpr,
+):
+    b = tl.program_id(0).to(tl.int64)
+    t = tl.program_id(1).to(tl.int64)
+    c = tl.program_id(2) * BLOCK_C + tl.arange(0, BLOCK_C)
+    mask = c < C
+    row = (b * T_DIM + t) * C
+    mv = tl.load(m_ptr + b * T_DIM + t).to(tl.float32)
+    go = tl.load(go_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    yv = tl.load(y_ptr + row + c, mask=mask, other=0.0).to(tl.float32)
+    gv = tl.load(g_ptr + b * g_sb + t * g_st + c, mask=mask, other=0.0).to(tl.float32)
+    og = tl.load(og_ptr + c, mask=mask, other=0.0).to(tl.float32)
+    th = libdevice.tanh(gv + og)
+    gb = th
+    dg_du = 1.0 - th * th
+    gom = go * mv
+    tl.store(gx_ptr + row + c, gom.to(gx_ptr.dtype.element_ty), mask=mask)
+    tl.store(gy_ptr + row + c, (gom + gom * gb).to(gy_ptr.dtype.element_ty), mask=mask)
+    tl.store(gg_ptr + row + c, ((gom * yv) * dg_du).to(gg_ptr.dtype.element_ty), mask=mask)
+
+
+class _FusedGateResidualMaskBounded(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        gate: torch.Tensor,
+        off_gate: torch.Tensor,
+        mask: torch.Tensor,
+    ):
+        x = x.contiguous()
+        y = y.contiguous()
+        m = mask.contiguous()
+        if gate.stride(-1) != 1:
+            gate = gate.contiguous()
+        off_gate = off_gate.contiguous()
+        b, t, c = x.shape
+        g_t = gate.shape[1]
+        g_st = gate.stride(1) if g_t > 1 else 0
+        out = torch.empty_like(x)
+        _gate_res_mask_bounded_fwd[(b, t, triton.cdiv(c, _BLOCK_GRM))](
+            x, y, gate, off_gate, m, out, t, c, gate.stride(0), g_st, BLOCK_C=_BLOCK_GRM
+        )
+        ctx.save_for_backward(y, gate, off_gate, m)
+        ctx.meta = (g_t, gate.stride(0), g_st, x.dtype, gate.dtype, off_gate.dtype)
+        return out
+
+    @staticmethod
+    def backward(ctx, go: torch.Tensor):
+        y, gate, off_gate, m = ctx.saved_tensors
+        g_t, g_sb, g_st, x_dtype, g_dtype, og_dtype = ctx.meta
+        go = go.contiguous()
+        b, t, c = y.shape
+        gx = torch.empty((b, t, c), device=y.device, dtype=x_dtype)
+        gy = torch.empty_like(y)
+        gg_full = torch.empty((b, t, c), device=y.device, dtype=g_dtype if g_t > 1 else torch.float32)
+        _gate_res_mask_bounded_bwd[(b, t, triton.cdiv(c, _BLOCK_GRM))](
+            go, y, gate, off_gate, m, gx, gy, gg_full, t, c, g_sb, g_st, BLOCK_C=_BLOCK_GRM
+        )
+        g_og = gg_full.sum(dim=(0, 1), dtype=torch.float32).to(og_dtype)
+        gg = gg_full if g_t > 1 else gg_full.sum(dim=1, keepdim=True).to(g_dtype)
+        return gx, gy, gg, g_og, None
+
+
+def gate_residual_mask_bounded(
+    x: torch.Tensor,
+    y: torch.Tensor,
+    gate: torch.Tensor,
+    off_gate: torch.Tensor,
+    mask: torch.Tensor,
+) -> torch.Tensor:
+    return _FusedGateResidualMaskBounded.apply(x, y, gate, off_gate, mask)

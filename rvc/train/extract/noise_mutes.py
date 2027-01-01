@@ -155,7 +155,7 @@ def prepare_noise_mutes(exp_dir, sample_rate, embedder_model, count):
 
     dirs = {
         key: os.path.join(root, key)
-        for key in ("sliced_audios", "extracted", "f0", "f0_voiced")
+        for key in ("sliced_audios", "extracted", "f0_voiced")
     }
     for path in dirs.values():
         os.makedirs(path, exist_ok=True)
@@ -167,20 +167,17 @@ def prepare_noise_mutes(exp_dir, sample_rate, embedder_model, count):
     for index, (name, level_db, slope) in enumerate(mute_specs(count)):
         target = os.path.join(dirs["sliced_audios"], f"{name}.wav")
         feature = os.path.join(dirs["extracted"], f"{name}.npy")
-        f0 = os.path.join(dirs["f0"], f"{name}.wav.npy")
         f0_voiced = os.path.join(dirs["f0_voiced"], f"{name}.wav.npy")
 
         if not os.path.isfile(target):
             sf.write(target, np.zeros(target_samples, dtype=np.float32), int(sample_rate), subtype="PCM_16")
-        if not os.path.isfile(f0):
-            np.save(f0, np.ones(f0_frames, dtype=np.int32), allow_pickle=False)
         if not os.path.isfile(f0_voiced):
-            np.save(f0_voiced, np.zeros(f0_frames, dtype=np.float64), allow_pickle=False)
+            np.save(f0_voiced, np.zeros(f0_frames, dtype=np.float32), allow_pickle=False)
 
-        clips.append((target, feature, f0, f0_voiced))
+        clips.append((target, feature, f0_voiced, f0_voiced))
         if not os.path.isfile(feature):
             pending.append(
-                [noise_source(index, level_db, slope), f0, f0_voiced, feature]
+                [noise_source(index, level_db, slope), f0_voiced, f0_voiced, feature]
             )
 
     with open(meta_path, "w") as handle:
@@ -204,13 +201,16 @@ def generated_mutes(exp_dir, features=True):
         if not (name.startswith(MUTE_PREFIX) and name.endswith(".wav")):
             continue
         stem = name[: -len(".wav")]
+        f0_voiced = os.path.join(root, "f0_voiced", f"{name}.npy")
+        legacy_f0 = os.path.join(root, "f0", f"{name}.npy")
+        f0_col = legacy_f0 if os.path.isfile(legacy_f0) else f0_voiced
         clip = (
             os.path.join(target_dir, name),
             os.path.join(root, "extracted", f"{stem}.npy"),
-            os.path.join(root, "f0", f"{name}.npy"),
-            os.path.join(root, "f0_voiced", f"{name}.npy"),
+            f0_col,
+            f0_voiced,
         )
-        required = clip if features else clip[:1] + clip[2:]
+        required = clip if features else (clip[0], clip[3])
         if all(os.path.isfile(path) for path in required):
             clips.append(clip)
     return clips

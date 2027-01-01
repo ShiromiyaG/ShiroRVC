@@ -12,6 +12,7 @@ a docstring or a path string does not count as an import.
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,10 +52,11 @@ BACKEND_IMPORT_EXEMPT = {"gui/i18n.py"}
 
 
 def _python_files(root: Path):
-    for path in root.rglob("*.py"):
-        if any(part in SKIP_DIRS for part in path.relative_to(ROOT).parts):
-            continue
-        yield path
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for filename in filenames:
+            if filename.endswith(".py"):
+                yield Path(dirpath) / filename
 
 
 def _imported_roots(path: Path) -> set[str]:

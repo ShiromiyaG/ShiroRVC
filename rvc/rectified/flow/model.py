@@ -5,8 +5,10 @@ from typing import Callable, NamedTuple, Optional
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from rvc.rectified.flow.backbone import AuxDecoder, LYNXNet2Backbone
+from rvc.rectified.flow.backbone_v4 import HourglassDiTBackbone
 from rvc.rectified.flow.conditioning import ConditionEncoder, Conditioning, HarmonicPrior
 from rvc.rectified.flow.sampling import Guidance, time_grid
 
@@ -23,12 +25,32 @@ ZERO_INPUTS = (
     "backbone.ref_cond",
     "backbone.ref_encoder.",
     "backbone.ref_blocks.",
+    "backbone.repa_proj.",
+    "backbone.shared_adaln.",
+    "backbone.voice_adaln.",
+    "backbone.time_norm.",
+    "backbone.voice_norm.",
+    "backbone.frame_cond_norm.",
+    "backbone.up_conv.",
+    "backbone.up_norm.",
+    "backbone.skip_norm.",
+    "backbone.ref_encoder.stats_norm.",
+    "backbone.adaln_table",
     "phonation_predictor.",
     "f0_refiner.",
     "duration_predictor.",
 )
 #: What a model without the input leaves out of the weights it loads.
-DROPPED_INPUTS = ("backbone.span_mlp.", "backbone.guide_mlp.", "backbone.step.", "encoder.phonation.")
+DROPPED_INPUTS = (
+    "backbone.span_mlp.",
+    "backbone.guide_mlp.",
+    "backbone.step.",
+    "encoder.phonation.",
+    "backbone.shared_adaln.",
+    "backbone.voice_adaln.",
+    "backbone.voice_norm.",
+    "backbone.ref_encoder.out_proj.",
+)
 #: The per-bin mel statistics; a checkpoint from before them keeps the identity.
 MEL_STATS = ("mel_shift", "mel_scale")
 #: Floor of a bin's spread, in the data's normalisation, so a bin that hardly
@@ -116,12 +138,17 @@ class RectifiedFlow(nn.Module):
         duration_loss_weight: float = 0.05,
         ref_dropout: float = 0.25,
         latent_dim: int = 0,
+        content_instance_norm: bool = False,
+        speaker_norm: bool = False,
+        repa_weight: float = 0.0,
+        contrast_delta_weight: float = 0.0,
+        ref_id_dropout: float = 0.0,
     ):
         """``harmonic_prior`` is the mel's ``sample_rate``, ``n_fft``, ``fmin``
         and ``fmax``, or None for no prior. ``aux_decoder`` is ``AuxDecoder``'s
         arguments, or None for a flow from pure noise; ``aux_grad`` scales its
-        gradient into the encoder and the speaker table. ``backbone`` is kept
-        because configs and exports name it; LYNXNet2 is the only one.
+        gradient into the encoder and the speaker table. ``backbone`` selects
+        ``lynxnet2`` (v1/v2/v3) or ``hourglass_dit`` (v4).
         ``dual_timestep`` trains a share of each item's frames at a second
         time, as DiffSinger does. ``mean_flow`` gives the backbone the length
         of a step and a guidance scale to read (Geng et al., "Mean Flows for
@@ -129,11 +156,15 @@ class RectifiedFlow(nn.Module):
         α-Flow's objective (Zhang et al., "AlphaFlow: Understanding and
         Improving MeanFlow Models")."""
         super().__init__()
-        if backbone != "lynxnet2":
-            raise ValueError(f"Only the lynxnet2 backbone is supported, not {backbone!r}.")
+        if backbone not in ("lynxnet2", "hourglass_dit"):
+            raise ValueError(f"Unsupported backbone {backbone!r}; expected 'lynxnet2' or 'hourglass_dit'.")
+        self.backbone_type = str(backbone)
         self.version = str(version)
         self.t_sampling = str(t_sampling)
         self.mel_delta_weight = float(mel_delta_weight)
+        self.repa_weight = float(repa_weight)
+        self.contrast_delta_weight = float(contrast_delta_weight)
+        self.ref_id_dropout = float(ref_id_dropout)
         self.n_mels = int(n_mels)
         self.latent_dim = int(latent_dim)
         self.is_latent = self.latent_dim > 0
@@ -162,13 +193,20 @@ class RectifiedFlow(nn.Module):
             relative_pitch=relative_pitch,
             timbre_prototypes=timbre_prototypes,
             content_noise_std=content_noise_std,
+            content_instance_norm=content_instance_norm,
+            speaker_norm=speaker_norm,
         )
         backbone_kwargs = dict(backbone_args or {})
-        if backbone_kwargs.get("ref_layers") and "ref_mels" not in backbone_kwargs:
+        if (backbone == "hourglass_dit" or backbone_kwargs.get("ref_layers")) and "ref_mels" not in backbone_kwargs:
             backbone_kwargs["ref_mels"] = self.latent_dim if self.is_latent else self.n_mels
-        self.backbone = LYNXNet2Backbone(
-            self.channels, hidden_channels, span=bool(mean_flow), **backbone_kwargs
-        )
+        if backbone == "hourglass_dit":
+            self.backbone = HourglassDiTBackbone(
+                self.channels, hidden_channels, span=bool(mean_flow), **backbone_kwargs
+            )
+        else:
+            self.backbone = LYNXNet2Backbone(
+                self.channels, hidden_channels, span=bool(mean_flow), **backbone_kwargs
+            )
         self.aux = AuxDecoder(hidden_channels, self.channels, **aux_decoder) if aux_decoder else None
         self.phonation_loss_weight = float(phonation_loss_weight)
         self.f0_style_loss_weight = float(f0_style_loss_weight)
@@ -189,6 +227,8 @@ class RectifiedFlow(nn.Module):
         # gradient's size.
         conditioning = [
             self.backbone.time_mlp, self.backbone.span_mlp, self.backbone.guide_mlp,
+            getattr(self.backbone, "shared_adaln", None),
+            getattr(self.backbone, "repa_proj", None),
             self.encoder.timbre_query, self.encoder.timbre_proj,
             self.encoder.rel_pitch, *self.speaker_layers(),
         ]
@@ -244,11 +284,29 @@ class RectifiedFlow(nn.Module):
         """The layers the speaker's embedding reaches the network through,
         None for one the model lacks. The adaLN ones take the time as well."""
         layers = [self.encoder.speaker_proj, self.backbone.voice, self.backbone.frame_cond]
-        layers += [layer.modulation for layer in self.backbone.layers]
+        for attr in ("shared_adaln", "voice_adaln", "voice_norm", "frame_cond_norm"):
+            mod = getattr(self.backbone, attr, None)
+            if mod is not None:
+                layers.append(mod)
+        for attr in ("entry_block", "exit_block"):
+            block = getattr(self.backbone, attr, None)
+            mod = getattr(block, "modulation", None) if block is not None else None
+            if mod is not None:
+                layers.append(mod)
+        for layer in self.backbone.layers:
+            mod = getattr(layer, "modulation", None)
+            if mod is not None:
+                layers.append(mod)
         if self.backbone.attn_blocks is not None:
-            layers += [block.modulation for block in self.backbone.attn_blocks.values()]
+            for block in self.backbone.attn_blocks.values():
+                mod = getattr(block, "modulation", None)
+                if mod is not None:
+                    layers.append(mod)
         if self.backbone.ref_blocks is not None:
-            layers += [block.modulation for block in self.backbone.ref_blocks.values()]
+            for block in self.backbone.ref_blocks.values():
+                mod = getattr(block, "modulation", None)
+                if mod is not None:
+                    layers.append(mod)
         if self.aux is not None:
             layers += [block.speaker for block in self.aux.blocks]
         if self.phonation_predictor is not None:
@@ -324,42 +382,48 @@ class RectifiedFlow(nn.Module):
         ref_mel = mel.new_zeros((batch, ref_ch, ref_max))
         ref_mask = mel.new_zeros((batch, 1, ref_max))
         target_mask = orig_mask.clone()
-        speakers = inputs.speaker
-        valid_lens = [int(orig_mask[k].sum().item()) for k in range(batch)]
-        any_ref = False
+        # Pull lengths, speakers, and uniform draws once instead of ~100 per-item .item() syncs.
+        valid_lens = orig_mask.sum((1, 2)).long().tolist()
+        speakers_list = inputs.speaker.tolist()
+        rand_u = torch.rand((batch, 4), device=device, generator=self.generator).tolist()
+        by_speaker: dict[int, list[int]] = {}
+        for j, spk_j in enumerate(speakers_list):
+            if spk_j != self.speaker_count and valid_lens[j] >= 16:
+                by_speaker.setdefault(spk_j, []).append(j)
+
+        actual_max = 0
         for i in range(batch):
-            spk = int(speakers[i].item())
+            spk = speakers_list[i]
             if spk == self.speaker_count:
                 continue
-            if drop > 0.0 and torch.rand((), device=device, generator=self.generator).item() < drop:
+            u_drop, u_pick, u_len, u_pos = rand_u[i]
+            if drop > 0.0 and u_drop < drop:
                 continue
-            same = [j for j in range(batch) if j != i and int(speakers[j].item()) == spk and valid_lens[j] >= 16]
+            peers = by_speaker.get(spk)
+            same = [j for j in peers if j != i] if peers and len(peers) > 1 else None
             if same:
-                pick = same[int(torch.randint(len(same), (), device=device, generator=self.generator).item())]
+                pick = same[min(len(same) - 1, int(u_pick * len(same)))]
                 vj = valid_lens[pick]
                 max_len = min(vj, ref_max)
                 min_len = min(max_len, 48)
-                length = max_len if max_len <= min_len else int(
-                    torch.randint(min_len, max_len + 1, (), device=device, generator=self.generator).item()
-                )
+                length = max_len if max_len <= min_len else min_len + int(u_len * (max_len - min_len + 1))
+                length = min(length, max_len)
                 max_start = max(0, vj - length)
-                start = 0 if max_start == 0 else int(
-                    torch.randint(0, max_start + 1, (), device=device, generator=self.generator).item()
-                )
+                start = 0 if max_start == 0 else min(max_start, int(u_pos * (max_start + 1)))
                 ref_mel[i, :, :length] = mel[pick, :ref_ch, start : start + length]
                 ref_mask[i, :, :length] = orig_mask[pick, :, start : start + length]
-                any_ref = True
+                if length > actual_max:
+                    actual_max = length
             else:
                 vi = valid_lens[i]
                 if vi < 24:
                     continue
                 max_len = min(ref_max, max(8, int(round(0.45 * vi))))
                 min_len = min(max_len, max(8, int(round(0.25 * vi))))
-                length = max_len if max_len <= min_len else int(
-                    torch.randint(min_len, max_len + 1, (), device=device, generator=self.generator).item()
-                )
+                length = max_len if max_len <= min_len else min_len + int(u_len * (max_len - min_len + 1))
+                length = min(length, max_len)
                 gap = min(8, max(0, vi - length - 12))
-                if torch.rand((), device=device, generator=self.generator).item() < 0.5:
+                if u_pos < 0.5:
                     ref_mel[i, :, :length] = mel[i, :ref_ch, :length]
                     ref_mask[i, :, :length] = orig_mask[i, :, :length]
                     target_mask[i, :, : length + gap] = 0.0
@@ -368,13 +432,15 @@ class RectifiedFlow(nn.Module):
                     ref_mel[i, :, :length] = mel[i, :ref_ch, start:vi]
                     ref_mask[i, :, :length] = orig_mask[i, :, start:vi]
                     target_mask[i, :, max(0, start - gap) : vi] = 0.0
-                any_ref = True
-        if not any_ref:
+                if length > actual_max:
+                    actual_max = length
+        if actual_max == 0:
             return None, None, orig_mask
-        actual_max = int(ref_mask.sum(dim=-1).max().item())
-        if 0 < actual_max < ref_max:
-            ref_mel = ref_mel[:, :, :actual_max]
-            ref_mask = ref_mask[:, :, :actual_max]
+        # Pad reference length to a 32-frame grid so [ref | target] stabilizes cudnn/compile shapes.
+        padded_max = min(ref_max, -(-actual_max // 32) * 32)
+        if padded_max < ref_max:
+            ref_mel = ref_mel[:, :, :padded_max]
+            ref_mask = ref_mask[:, :, :padded_max]
         return ref_mel, ref_mask, target_mask
 
     @torch.no_grad()
@@ -424,23 +490,41 @@ class RectifiedFlow(nn.Module):
         return x_t, t, span, guidance, target, share
 
     def _times(self, batch, device):
-        """Times over the trained range, stratified across the batch when
-        uniform, or logit-normal for v2."""
-        if self.t_sampling == "logit_normal":
-            u = torch.sigmoid(torch.randn(batch, device=device, generator=self.generator))
+        """Times over the trained range: uniform stratified, logit-normal (v2/v3),
+        or stratified logit-normal (v4, lower gradient variance, FP32-safe)."""
+        if self.t_sampling == "stratified_logit_normal":
+            u_lin = (
+                torch.arange(batch, device=device, dtype=torch.float32)
+                + torch.rand(batch, device=device, generator=self.generator, dtype=torch.float32)
+            ) / float(max(1, batch))
+            u_lin = u_lin[torch.randperm(batch, device=device, generator=self.generator)].clamp(1e-4, 1.0 - 1e-4)
+            z = torch.erfinv(2.0 * u_lin - 1.0) * math.sqrt(2.0)
+            u = torch.sigmoid(z)
+        elif self.t_sampling == "logit_normal":
+            u = torch.sigmoid(torch.randn(batch, device=device, generator=self.generator, dtype=torch.float32))
         else:
-            u = (torch.arange(batch, device=device) + torch.rand(batch, device=device, generator=self.generator)) / batch
+            u = (torch.arange(batch, device=device, dtype=torch.float32) + torch.rand(batch, device=device, generator=self.generator, dtype=torch.float32)) / float(max(1, batch))
             u = u[torch.randperm(batch, device=device, generator=self.generator)]
         return self.t_start + (1.0 - self.t_start) * u
 
     def _train_times(self, batch, frames, device):
         """A time per item, [B]; under ``dual_timestep`` a share of each
-        item's frames gets a second one, [B, T]."""
+        item's frames gets a second one, [B, T].
+
+        For ``hourglass_dit`` (100 Hz -> 50 Hz 2-frame patching), swaps are
+        drawn on 2-frame 50 Hz patches so ``down_proj`` and 50 Hz ``time_pool``
+        never blend two different noise levels inside one patch.
+        """
         t = self._times(batch, device)
         if not self.dual_timestep:
             return t
         other = self._times(batch, device)
-        swap = torch.rand(batch, frames, device=device, generator=self.generator) < DUAL_TIMESTEP_SHARE
+        if self.backbone_type == "hourglass_dit":
+            t_half = (frames + 1) // 2
+            swap50 = torch.rand(batch, t_half, device=device, generator=self.generator) < DUAL_TIMESTEP_SHARE
+            swap = swap50.repeat_interleave(2, dim=1)[:, :frames]
+        else:
+            swap = torch.rand(batch, frames, device=device, generator=self.generator) < DUAL_TIMESTEP_SHARE
         return torch.where(swap, other[:, None], t[:, None])
 
     @staticmethod
@@ -451,7 +535,8 @@ class RectifiedFlow(nn.Module):
         return (weight * error * frames).sum() / frames.sum().clamp_min(1.0)
 
     def forward(self, mel, inputs: Conditioning, speaker_dropout=0.0, backbone=None, tension_dropout=0.0,
-                mean_ratio=0.0, mean_guidance=1.0, alpha=1.0, breathiness_dropout=0.0):
+                mean_ratio=0.0, mean_guidance=1.0, alpha=1.0, breathiness_dropout=0.0,
+                teacher_backbone=None, run_style=True):
         """Flow-matching loss for normalised ``mel`` [B, channels, T], the aux
         decoder's L1 (None without one) and the ``MeanFlowLosses`` (None when
         off), all on the per-bin normalised mel. ``backbone`` stands in for
@@ -484,9 +569,33 @@ class RectifiedFlow(nn.Module):
         flow_inputs = inputs._replace(speaker=speaker, tension=tension, breathiness=breathiness)
         mel_enc = self._encode(mel) * orig_mask
         ref_mel, ref_mask, mask = self._build_training_ref(mel_enc, flow_inputs)
+        # In multi-speaker v4 pretraining, drop the discrete speaker ID on a share
+        # of clips that have a clean reference prompt so timbre is forced through RefEncoderV4.
+        if (
+            self.ref_id_dropout > 0.0
+            and self.speaker_count > 1
+            and ref_mel is not None
+            and ref_mask is not None
+        ):
+            has_ref = ref_mask.sum((1, 2)) > 0.5
+            drop_id = has_ref & (
+                torch.rand(speaker.shape, device=speaker.device, generator=self.generator) < self.ref_id_dropout
+            )
+            speaker = torch.where(drop_id, torch.full_like(speaker, self.speaker_count), speaker)
+            flow_inputs = flow_inputs._replace(speaker=speaker)
         flow_inputs = flow_inputs._replace(mask=mask)
         mel = mel_enc * mask
-        cond = self.encoder(flow_inputs)
+        need_style = bool(run_style) and (
+            self.phonation_predictor is not None
+            or self.f0_refiner is not None
+            or self.duration_predictor is not None
+        )
+        want_repa = self.repa_weight > 0.0 and hasattr(self.backbone, "repa_proj")
+        if need_style or want_repa:
+            cond, raw_content_h = self.encoder(flow_inputs, return_content=True)
+        else:
+            cond = self.encoder(flow_inputs)
+            raw_content_h = None
         voice = self.encoder.frame_voice(speaker, cond)
         noise = torch.randn_like(mel) if self.generator is None else torch.randn(
             mel.shape, device=mel.device, dtype=mel.dtype, generator=self.generator
@@ -507,9 +616,10 @@ class RectifiedFlow(nn.Module):
         span = None if self.backbone.span_mlp is None else t.new_zeros(batch - mean_items)
         guidance = None if self.backbone.guide_mlp is None else t.new_ones(batch - mean_items)
         if mean_items:
+            teacher = backbone if teacher_backbone is None else teacher_backbone
             head_x, head_t, head_span, head_guidance, head_target, share = self._mean_targets(
                 mel[head], noise[head], flow_inputs.map(lambda value: value[head]), cond[head], voice[head],
-                backbone, mean_guidance, alpha,
+                teacher, mean_guidance, alpha,
                 ref_mel=None if ref_mel is None else ref_mel[head],
                 ref_mask=None if ref_mask is None else ref_mask[head],
             )
@@ -520,7 +630,13 @@ class RectifiedFlow(nn.Module):
             )
             if guidance is not None:
                 guidance = torch.cat((head_guidance, guidance))
-        pred = backbone(x, t, cond, mask, voice, span, guidance, ref_mel=ref_mel, ref_mask=ref_mask)
+        if want_repa:
+            pred, repa_feat = backbone(
+                x, t, cond, mask, voice, span, guidance, ref_mel=ref_mel, ref_mask=ref_mask, return_repa=True
+            )
+        else:
+            pred = backbone(x, t, cond, mask, voice, span, guidance, ref_mel=ref_mel, ref_mask=ref_mask)
+            repa_feat = None
         error = self._item_error(pred, target, mask)
         item_frames = mask.sum((1, 2))
         flow = self._pooled(error[rest], item_frames[rest])
@@ -542,8 +658,10 @@ class RectifiedFlow(nn.Module):
             t_rest = t[rest]
             mix = t_rest[:, None, None] if t_rest.dim() == 1 else t_rest[:, None, :]
             target_ch = self.channels if self.is_latent else self.n_mels
-            x1_hat = (x[rest].float() + (1.0 - mix.float()) * pred[rest].float())[:, :target_ch, :]
-            mel_r = mel[rest].float()[:, :target_ch, :]
+            x1_full = x[rest].float() + (1.0 - mix.float()) * pred[rest].float()
+            mel_r_full = mel[rest].float()
+            x1_hat = x1_full[:, :target_ch, :]
+            mel_r = mel_r_full[:, :target_ch, :]
             m_r = mask[rest].float()
             w_t = mix.float().square()
             mel_mask = self.channel_mask[:target_ch].view(1, target_ch, 1)
@@ -551,36 +669,71 @@ class RectifiedFlow(nn.Module):
             dt_mask = m_r[..., 1:] * m_r[..., :-1] * (w_t[..., 1:] if w_t.shape[-1] > 1 else w_t)
             dt_err = ((x1_hat[..., 1:] - x1_hat[..., :-1]) - (mel_r[..., 1:] - mel_r[..., :-1])).abs() * dt_mask * mel_mask
             dt_loss = dt_err.sum() / (dt_mask.sum() * active_mels).clamp_min(1.0)
+            w_m = m_r * w_t
             if self.is_latent:
                 flow = flow + self.mel_delta_weight * dt_loss
             else:
                 df_pair_mask = mel_mask[:, 1:, :] * mel_mask[:, :-1, :]
                 active_pairs = df_pair_mask.sum().clamp_min(1.0)
-                df_mask = m_r * w_t
-                df_err = ((x1_hat[:, 1:, :] - x1_hat[:, :-1, :]) - (mel_r[:, 1:, :] - mel_r[:, :-1, :])).abs() * df_mask * df_pair_mask
-                df_loss = df_err.sum() / (df_mask.sum() * active_pairs).clamp_min(1.0)
+                df_err = ((x1_hat[:, 1:, :] - x1_hat[:, :-1, :]) - (mel_r[:, 1:, :] - mel_r[:, :-1, :])).abs() * w_m * df_pair_mask
+                df_loss = df_err.sum() / (w_m.sum() * active_pairs).clamp_min(1.0)
                 flow = flow + self.mel_delta_weight * (dt_loss + df_loss)
-        if self.phonation_predictor is not None or self.f0_refiner is not None or self.duration_predictor is not None:
-            from rvc.rectified.flow.style import smooth_1d
+            if self.contrast_delta_weight > 0.0 and not self.is_latent and self.channels > self.n_mels:
+                c_pred = x1_full[:, self.n_mels:, :]
+                c_true = mel_r_full[:, self.n_mels:, :]
+                c_mask = self.channel_mask[self.n_mels:].view(1, -1, 1)
+                c_active = c_mask.sum().clamp_min(1.0)
+                c_err = (c_pred - c_true).abs() * w_m * c_mask
+                flow = flow + self.contrast_delta_weight * (c_err.sum() / (w_m.sum() * c_active).clamp_min(1.0))
+        if repa_feat is not None and raw_content_h is not None and x[rest].shape[0] > 0:
+            # FP32 cosine alignment between backbone mid-layer and detached content features.
+            # Supports native 50 Hz REPA features by pooling content & mask to match T_repa.
+            rf_raw = repa_feat[rest].float()
+            cf_raw = raw_content_h[rest].detach().float()
+            m_r = mask[rest].float()
+            if rf_raw.shape[-1] != cf_raw.shape[-1]:
+                if cf_raw.shape[-1] & 1:
+                    cf_raw = F.pad(cf_raw, (0, 1))
+                    m_r = F.pad(m_r, (0, 1))
+                cf_raw = F.avg_pool1d(cf_raw, kernel_size=2, stride=2)
+                m_r = F.max_pool1d(m_r, kernel_size=2, stride=2)
+                cf_raw = cf_raw[..., : rf_raw.shape[-1]]
+                m_r = m_r[..., : rf_raw.shape[-1]]
+            rf = F.normalize(rf_raw, dim=1, eps=1e-6)
+            cf = F.normalize(cf_raw, dim=1, eps=1e-6)
+            cos_sim = (rf * cf).sum(dim=1, keepdim=True)
+            repa_loss = ((1.0 - cos_sim) * m_r).sum() / m_r.sum().clamp_min(1.0)
+            flow = flow + self.repa_weight * repa_loss
+        if need_style:
+            from rvc.rectified.flow.style import macro_log_f0, smooth_1d
 
-            # Detach content and un-dropped speaker voice so auxiliary style
-            # heads never pull encoder.content_down or speaker/timbre embeddings
-            # away from pure acoustic timbre modeling, and always supervise on
-            # clean (non-dropped) speaker/breathiness/tension targets.
+            # Reuse content_h detached from the encoder pass (no duplicate content_down
+            # forward) and compute macro_log_f0 once for both phonation & F0 heads.
+            style_content_h = (raw_content_h * orig_mask).detach()
             with torch.no_grad():
-                style_content_h = self.encoder.content_features(inputs.content, orig_mask)
                 style_voice = self.encoder.voice(raw_speaker)
             energy_macro = smooth_1d(inputs.energy, orig_mask, kernel_size=21)
             energy_delta = (inputs.energy - energy_macro) * orig_mask.squeeze(1)
+            f0_decomp = (
+                macro_log_f0(inputs.f0, orig_mask)
+                if (
+                    (self.phonation_predictor is not None and self.phonation_loss_weight > 0.0)
+                    or (self.f0_refiner is not None and self.f0_style_loss_weight > 0.0)
+                )
+                else None
+            )
             if self.phonation_predictor is not None and self.phonation_loss_weight > 0.0:
-                p_pred = self.phonation_predictor(style_content_h, inputs.f0, energy_macro, style_voice, orig_mask)
+                p_pred = self.phonation_predictor(
+                    style_content_h, inputs.f0, energy_macro, style_voice, orig_mask, f0_decomp=f0_decomp
+                )
                 p_loss = self.phonation_predictor.loss(
                     p_pred, raw_breathiness, raw_tension, energy_delta, orig_mask
                 )
                 flow = flow + self.phonation_loss_weight * p_loss
             if self.f0_refiner is not None and self.f0_style_loss_weight > 0.0:
                 f0_loss = self.f0_refiner.loss(
-                    style_content_h, inputs.f0, energy_macro, style_voice, orig_mask, generator=self.generator
+                    style_content_h, inputs.f0, energy_macro, style_voice, orig_mask,
+                    generator=self.generator, f0_decomp=f0_decomp,
                 )
                 flow = flow + self.f0_style_loss_weight * f0_loss
             if self.duration_predictor is not None and self.duration_loss_weight > 0.0:
@@ -596,7 +749,7 @@ class RectifiedFlow(nn.Module):
         mask = inputs.mask
         mel = self._encode(mel) * mask
         cond = self.encoder(inputs)
-        voice = self.encoder.frame_voice(inputs.speaker, cond)
+        voice = self.encoder.frame_voice(inputs.speaker, cond, speaker_weights=inputs.speaker_weights)
         frames = mask.sum((1, 2))
         losses = []
         for fraction in fractions:
@@ -609,8 +762,19 @@ class RectifiedFlow(nn.Module):
     def aux_mel(self, inputs: Conditioning) -> torch.Tensor:
         """The aux decoder's normalised mel, [B, channels, T], where sampling
         starts under ``t_start``."""
-        mel = self.aux(self.encoder(inputs), inputs.mask, self.encoder.voice(inputs.speaker))
+        voice = self.encoder.voice(inputs.speaker, speaker_weights=inputs.speaker_weights)
+        if voice.dim() == 3:
+            m = inputs.mask.transpose(1, 2)
+            voice = (voice * m).sum(dim=1) / m.sum(dim=1).clamp_min(1.0)
+        mel = self.aux(self.encoder(inputs), inputs.mask, voice)
         return self._decode(mel) * inputs.mask
+
+    def _pooled_voice(self, inputs: Conditioning) -> torch.Tensor:
+        voice = self.encoder.voice(inputs.speaker, speaker_weights=inputs.speaker_weights)
+        if voice.dim() == 3:
+            m = inputs.mask.transpose(1, 2)
+            voice = (voice * m).sum(dim=1) / m.sum(dim=1).clamp_min(1.0)
+        return voice
 
     @torch.no_grad()
     def prepare_styled_inputs(
@@ -627,12 +791,12 @@ class RectifiedFlow(nn.Module):
 
         if duration_style > 0.0 and self.duration_predictor is not None:
             content_h = self.encoder.content_features(inputs.content, inputs.mask)
-            voice = self.encoder.voice(inputs.speaker)
+            voice = self._pooled_voice(inputs)
             log_rate = self.duration_predictor(content_h, voice, inputs.mask)
             inputs = self.duration_predictor.warp_conditioning(inputs, log_rate, duration_style)
         if f0_style > 0.0 and self.f0_refiner is not None:
             content_h = self.encoder.content_features(inputs.content, inputs.mask)
-            voice = self.encoder.voice(inputs.speaker)
+            voice = self._pooled_voice(inputs)
             energy_macro = smooth_1d(inputs.energy, inputs.mask, kernel_size=21)
             macro, micro_src, voiced = macro_log_f0(inputs.f0, inputs.mask)
             micro_hat = self.f0_refiner.sample(content_h, inputs.f0, energy_macro, voice, inputs.mask)
@@ -641,7 +805,7 @@ class RectifiedFlow(nn.Module):
         if phonation_style > 0.0 and self.phonation_predictor is not None:
             s = float(phonation_style)
             content_h = self.encoder.content_features(inputs.content, inputs.mask)
-            voice = self.encoder.voice(inputs.speaker)
+            voice = self._pooled_voice(inputs)
             energy_macro = smooth_1d(inputs.energy, inputs.mask, kernel_size=21)
             b_hat, t_hat, de_hat = self.phonation_predictor(content_h, inputs.f0, energy_macro, voice, inputs.mask)
             b_src = torch.ones_like(b_hat) if inputs.breathiness is None else inputs.breathiness
@@ -715,8 +879,16 @@ class RectifiedFlow(nn.Module):
             return None if value is None else value.repeat(count, *([1] * (value.dim() - 1)))
 
         stacked = inputs.map(repeat)._replace(speaker=torch.cat(speakers))
+        if inputs.speaker_weights is not None and count > 1:
+            sw = inputs.speaker_weights
+            total_rows = self.speaker_count + 1
+            plain_sw = sw.new_zeros((*sw.shape[:-1], total_rows))
+            plain_sw[..., : sw.shape[-1]] = sw
+            null_sw = sw.new_zeros((*sw.shape[:-1], total_rows))
+            null_sw[..., self.speaker_count] = 1.0
+            stacked = stacked._replace(speaker_weights=torch.cat((plain_sw, null_sw), dim=0))
         cond = self.encoder(stacked)
-        voice = self.encoder.frame_voice(stacked.speaker, cond)
+        voice = self.encoder.frame_voice(stacked.speaker, cond, speaker_weights=stacked.speaker_weights)
         if ref_mel is not None and count > 1:
             stacked_ref_mel = torch.cat((ref_mel, torch.zeros_like(ref_mel)), dim=0)
             rm = torch.ones((ref_mel.shape[0], 1, ref_mel.shape[-1]), device=ref_mel.device, dtype=ref_mel.dtype) \
@@ -726,14 +898,38 @@ class RectifiedFlow(nn.Module):
             stacked_ref_mel = ref_mel
             stacked_ref_mask = ref_mask
 
+        ref_cache = None
+        cond_cache = None
+        if hasattr(self.backbone, "encode_reference"):
+            work_dtype = (
+                torch.get_autocast_dtype(mask.device.type)
+                if torch.is_autocast_enabled(mask.device.type)
+                else cond.dtype
+            )
+            ref_cache = self.backbone.encode_reference(
+                batch * count, mask.device, work_dtype, stacked_ref_mel, stacked_ref_mask
+            )
+            if hasattr(self.backbone, "encode_static_cond"):
+                cond_cache = self.backbone.encode_static_cond(cond, voice, ref_cache[2])
+
         def velocity(x, t, span=None):
             t = t.expand(batch)
             if count == 1:
+                if ref_cache is not None:
+                    return self.backbone(
+                        x, t, cond, mask, voice, span, scale, ref_cache=ref_cache, cond_cache=cond_cache
+                    )
                 return self.backbone(x, t, cond, mask, voice, span, scale, ref_mel=ref_mel, ref_mask=ref_mask)
-            passes = self.backbone(
-                repeat(x), repeat(t), cond, stacked.mask, voice, repeat(span), repeat(scale),
-                ref_mel=stacked_ref_mel, ref_mask=stacked_ref_mask,
-            )
+            if ref_cache is not None:
+                passes = self.backbone(
+                    repeat(x), repeat(t), cond, stacked.mask, voice, repeat(span), repeat(scale),
+                    ref_cache=ref_cache, cond_cache=cond_cache,
+                )
+            else:
+                passes = self.backbone(
+                    repeat(x), repeat(t), cond, stacked.mask, voice, repeat(span), repeat(scale),
+                    ref_mel=stacked_ref_mel, ref_mask=stacked_ref_mask,
+                )
             return guidance.combine(passes.chunk(count), mask)
 
         if noise is None:

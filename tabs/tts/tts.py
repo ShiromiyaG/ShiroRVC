@@ -291,7 +291,7 @@ def tts_tab(tab=None):
             embedder_model = gr.Radio(
                 label=_("Embedder Model"),
                 info=_("Model used for learning speaker embedding."),
-                choices=["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x"],
+                choices=["contentvec", "contentvec_tta2x", "spin_v2", "spin_v2_tta2x", "kotovec"],
                 value="contentvec_tta2x",
                 interactive=True,
             )

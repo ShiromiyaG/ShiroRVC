@@ -439,6 +439,42 @@ class RMVPE0Predictor:
             f0 = f0.reshape(batch, frames)
         return f0.cpu().numpy()
 
+    def infer_from_audio_varlen_batch(self, audios, thred=0.03):
+        """Batched F0 for variable-length 16 kHz clips, right-padded and sliced
+        back to each clip's exact ``len(audio) // 160 + 1`` frame count.
+
+        When every clip in ``audios`` shares the same length this delegates to
+        :meth:`infer_from_audio_batch` with zero padding.
+        """
+        if not audios:
+            return []
+        if len(audios) == 1:
+            return [self.infer_from_audio(audios[0], thred=thred)]
+
+        tensors = [
+            (a.float().to(self.device) if torch.is_tensor(a) else torch.from_numpy(a).float().to(self.device)).reshape(-1)
+            for a in audios
+        ]
+        lengths = [t.shape[0] for t in tensors]
+        if len(set(lengths)) == 1:
+            out = self.infer_from_audio_batch(tensors, thred=thred)
+            return [out[i] for i in range(out.shape[0])]
+
+        max_len = max(lengths)
+        padded = torch.zeros((len(tensors), max_len), device=self.device, dtype=torch.float32)
+        for i, (t, length) in enumerate(zip(tensors, lengths)):
+            padded[i, :length] = t
+
+        mel = self.mel_extractor(padded, center=True)
+        hidden = self.mel2hidden(mel)
+        with torch.no_grad():
+            batch, frames, classes = hidden.shape
+            f0 = self.decode(hidden.reshape(batch * frames, classes), thred=thred)
+            f0 = f0.reshape(batch, frames).cpu().numpy()
+
+        hop = self.mel_extractor.hop_length
+        return [f0[i, : (length // hop + 1)].copy() for i, length in enumerate(lengths)]
+
     def to_local_average_cents(self, salience, thred=0.05):
         """Weighted-average the +/-4 bin neighbourhood around each frame's peak.
 

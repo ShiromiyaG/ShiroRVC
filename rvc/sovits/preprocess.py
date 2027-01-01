@@ -134,7 +134,7 @@ def preprocess_dataset(
     dataset_path: str,
     speech_encoder: str = DEFAULT_SPEECH_ENCODER,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
-    cut_preprocess: str = "New Automatic",
+    cut_preprocess: str = "Smart Automatic",
     process_effects: bool = True,
     noise_reduction: bool = False,
     clean_strength: float = 0.5,

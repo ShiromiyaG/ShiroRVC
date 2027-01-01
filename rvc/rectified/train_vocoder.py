@@ -34,7 +34,7 @@ from rvc.lib.terminal import (
     success,
     warning,
 )
-from rvc.rectified import chouwagan, nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_vae, sifigan, wavehax
+from rvc.rectified import chouwagan, nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_v2, nagi_stft_vae, sifigan, wavehax
 from rvc.rectified.common import (
     RectifiedDataset,
     amp_setup,
@@ -61,7 +61,7 @@ from rvc.train.diagnostics import clip_or_sample_grad_norm
 from rvc.train.ema import WeightEMA
 from rvc.train.losses import MultiScaleSTFTLoss, discriminator_loss as repo_discriminator_loss, generator_loss
 from rvc.train.progress import EpochRecorder, emit_machine_progress
-from rvc.train.schedules import STEP_SCHEDULERS, prepare_schedulers
+from rvc.train.schedules import STEP_SCHEDULERS, AdaptiveTTUR, prepare_schedulers
 from rvc.train.setup import enable_discriminator_compile, loader_workers, normalize_san_weights
 from rvc.train.stop import finish_stop, install_stop_handlers, uninterruptible_save
 
@@ -78,6 +78,7 @@ COMPRESSION_FLOOR = 1e-4
 VOCODER_NAMES = {chouwagan.ARCHITECTURE: "ChouwaGAN", sifigan.ARCHITECTURE: "SiFi-GAN", wavehax.ARCHITECTURE: "Wavehax",
                  nagi.ARCHITECTURE: "Nagi", nagi2.ARCHITECTURE: "Nagi 2",
                  nagi_stft.ARCHITECTURE: "Nagi-STFT",
+                 nagi_stft_v2.ARCHITECTURE: "Nagi-STFT v2",
                  nagi_stft_vae.ARCHITECTURE: "Nagi-STFT-VAE",
                  nagi_rf.ARCHITECTURE: "Nagi-RF"}
 
@@ -295,10 +296,48 @@ class Discriminators(nn.ModuleDict):
         compiled call fails runs eager from then on."""
         if getattr(self, "_compile_enabled", False):
             return True
+        # Multiple SpectralDiscriminator heads share one `_conv_stack` code object
+        # across (D-pass B=2N, G-pass B=N) x (MRD + Phase scales), exceeding Dynamo's
+        # default limit of 8 specializations on one function.
+        if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
+            torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 32)
         for family in self.values():
-            _compile_forward(family, mode)
+            # Heads with complex STFT/Hilbert frontends expose ``_conv_stack`` so
+            # cuFFT + Triton phase_relations stay eager while the real-valued 2D
+            # Conv/SAN trunk compiles cleanly without Inductor complex fallback.
+            heads = getattr(family, "discriminators", None)
+            if heads is not None and any(hasattr(h, "_conv_stack") for h in heads):
+                for head in heads:
+                    if hasattr(head, "_conv_stack"):
+                        _compile_method(head, "_conv_stack", mode)
+                    else:
+                        _compile_forward(head, mode)
+            else:
+                _compile_forward(family, mode)
         self._compile_enabled = True
         return True
+
+
+def _compile_method(module: nn.Module, attr: str, mode: str) -> None:
+    eager = getattr(module, attr)
+    compiled = torch.compile(eager, dynamic=False, mode=mode)
+    failed = False
+
+    def wrapped(*args, **kwargs):
+        nonlocal failed
+        if failed or not module.training:
+            return eager(*args, **kwargs)
+        try:
+            return compiled(*args, **kwargs)
+        except Exception as error:
+            failed = True
+            warning(
+                f"{type(module).__name__}.{attr} runs eager from here on; its compiled pass failed: {error}",
+                tag="[TRAIN]",
+            )
+            return eager(*args, **kwargs)
+
+    setattr(module, attr, wrapped)
 
 
 def _compile_forward(module: nn.Module, mode: str) -> None:
@@ -335,7 +374,8 @@ def build_networks(config: dict, device):
             mel_fmax=float(data["mel_fmax"]), mel_mean=float(data["mel_mean"]), mel_std=float(data["mel_std"]),
         )
     if recipe_architecture(settings) in (
-        nagi.ARCHITECTURE, nagi2.ARCHITECTURE, nagi_stft.ARCHITECTURE, nagi_rf.ARCHITECTURE
+        nagi.ARCHITECTURE, nagi2.ARCHITECTURE, nagi_stft.ARCHITECTURE,
+        nagi_stft_v2.ARCHITECTURE, nagi_rf.ARCHITECTURE
     ):
         # The mel its gains start from, kept in the export as the prior's above.
         hparams.update(mel_fmin=float(data["mel_fmin"]), mel_fmax=float(data["mel_fmax"]),
@@ -345,6 +385,8 @@ def build_networks(config: dict, device):
     # ``architecture`` "sifigan": SiFi-GAN's own; ChouwaGAN's otherwise.
     families = sifigan if d_settings.get("architecture") == sifigan.ARCHITECTURE else chouwagan
     net_d = Discriminators(families.build_families(d_settings, data["sample_rate"])).to(device)
+    if device.type == "cuda":
+        net_d = net_d.to(memory_format=torch.channels_last)
     return net_g, net_d, hparams
 
 
@@ -356,7 +398,7 @@ def pretrained_state(path: str, sample_rate: int) -> dict:
     if rate is not None and int(rate) != int(sample_rate):
         arch = checkpoint.get("architecture")
         ref_sr = (checkpoint.get("config", {}).get("vocoder", {}).get("model", {}) or {}).get("ref_sample_rate")
-        if arch not in ("nagi_stft", "nagi_stft_vae") or int(ref_sr or rate) < int(sample_rate):
+        if arch not in ("nagi_stft", "nagi_stft_v2", "nagi_stft_vae") or int(ref_sr or rate) < int(sample_rate):
             raise ValueError(f"{path} renders {rate} Hz audio; this experiment trains at {sample_rate} Hz.")
     return checkpoint["model"]
 
@@ -421,12 +463,95 @@ def adapt_optimizer_state(optim, net_g):
                 state[key] = adapted
 
 
+def build_mel_degradation_schedule(
+    spec: dict,
+    settings: dict,
+    total_steps: int,
+    saved_schedule: dict | None = None,
+) -> dict:
+    """Build or restore the automatic ``mel_degradation`` curriculum.
+
+    - Resuming from a checkpoint preserves the persisted ``(target, start_step,
+      ramp_steps)`` automatically (unless the user explicitly passes a new
+      ``spec["mel_degradation"] > 0``, which updates ``target`` smoothly).
+    - Starting from scratch uses ``spec["mel_degradation"]`` if > 0 else the
+      recipe default ``settings["mel_degradation"]`` with the recipe's
+      ``mel_degradation_start`` (e.g. 0.70) and ``mel_degradation_ramp`` (0.10),
+      so clean mels converge first and degradation ramps in automatically before
+      the final cooldown without stopping training.
+    - Fine-tuning from ``pretrained_g`` with explicit ``mel_degradation > 0``
+      starts immediately with a brief 5% ramp.
+    """
+    spec_val = min(1.0, max(0.0, float(spec.get("mel_degradation", 0.0))))
+    if saved_schedule and isinstance(saved_schedule, dict):
+        sched = {
+            "target": min(1.0, max(0.0, float(saved_schedule.get("target", 0.0)))),
+            "start_step": max(0, int(saved_schedule.get("start_step", 0))),
+            "ramp_steps": max(0, int(saved_schedule.get("ramp_steps", 0))),
+        }
+        if spec_val > 0.0:
+            sched["target"] = spec_val
+        return sched
+
+    cfg_val = min(1.0, max(0.0, float(settings.get("mel_degradation", 0.0))))
+    target = spec_val if spec_val > 0.0 else cfg_val
+    if target <= 0.0:
+        return {"target": 0.0, "start_step": 0, "ramp_steps": 0}
+
+    total_steps = max(1, int(total_steps))
+    if spec.get("pretrained_g") and spec_val > 0.0:
+        return {
+            "target": target,
+            "start_step": 0,
+            "ramp_steps": max(0, int(round(0.05 * total_steps))),
+        }
+
+    start_frac = min(1.0, max(0.0, float(settings.get("mel_degradation_start", 0.0))))
+    ramp_frac = min(1.0, max(0.0, float(settings.get("mel_degradation_ramp", 0.0))))
+    return {
+        "target": target,
+        "start_step": int(round(start_frac * total_steps)),
+        "ramp_steps": int(round(ramp_frac * total_steps)),
+    }
+
+
+def scheduled_mel_degradation(step: int, schedule: dict) -> float:
+    """Active ``mel_degradation`` strength in ``[0, 1]`` at ``step``."""
+    target = float(schedule.get("target", 0.0))
+    if target <= 0.0:
+        return 0.0
+    start_step = int(schedule.get("start_step", 0))
+    if step < start_step:
+        return 0.0
+    ramp_steps = int(schedule.get("ramp_steps", 0))
+    if ramp_steps <= 0:
+        return target
+    progress = min(1.0, max(0.0, (step - start_step) / float(ramp_steps)))
+    return target * progress
+
+
+def describe_mel_degradation(schedule: dict) -> str:
+    target = float(schedule.get("target", 0.0))
+    if target <= 0.0:
+        return "off"
+    start_step = int(schedule.get("start_step", 0))
+    ramp_steps = int(schedule.get("ramp_steps", 0))
+    if start_step == 0 and ramp_steps == 0:
+        return f"{target:g}"
+    if ramp_steps > 0:
+        return f"0 -> {target:g} (steps {start_step}..{start_step + ramp_steps})"
+    return f"{target:g} (from step {start_step})"
+
+
 def restore(spec, out_dir, sample_rate, net_g, net_d, optim_g, optim_d, ema, scaler, plateau, plateau_metric):
     """Resume the run's latest checkpoints, or start from the pretrained
     weights of ``spec``. Returns where training starts: ``epoch``, ``step``,
-    ``skipped``, ``resumed``, the resumed run's ``aux_steps`` and a
-    ``starting_point`` label."""
-    start = SimpleNamespace(epoch=1, step=0, skipped=0, resumed=False, aux_steps=None, starting_point="scratch")
+    ``skipped``, ``resumed``, the resumed run's ``aux_steps``, ``ttur``,
+    ``mel_degradation`` and a ``starting_point`` label."""
+    start = SimpleNamespace(
+        epoch=1, step=0, skipped=0, resumed=False, aux_steps=None,
+        ttur_state=None, mel_degradation=None, starting_point="scratch",
+    )
     resume_g = None if spec.get("fresh") else latest_checkpoint(out_dir, "G")
     resume_d = None if spec.get("fresh") else latest_checkpoint(out_dir, "D")
     if resume_g and resume_d:
@@ -458,6 +583,8 @@ def restore(spec, out_dir, sample_rate, net_g, net_d, optim_g, optim_d, ema, sca
         start.epoch, start.step = state_g["epoch"] + 1, state_g["step"]
         start.skipped = int(state_g.get("amp_skipped_steps", 0))
         start.aux_steps = state_g.get("aux_steps")
+        start.ttur_state = state_g.get("ttur")
+        start.mel_degradation = state_g.get("mel_degradation")
         # A best from the other metric is on another scale; that one restarts.
         if state_g.get("plateau") and state_g["plateau"].get("metric", "train") == plateau_metric:
             plateau.load_state_dict(state_g["plateau"])
@@ -486,21 +613,42 @@ class MultiResolutionSTFTLoss(nn.Module):
         for index, (_, _, win_length) in enumerate(self.resolutions):
             self.register_buffer(f"window_{index}", torch.hann_window(win_length), persistent=False)
 
-    def _magnitude(self, x, index):
+    def _complex_spec(self, x, index):
         fft_size, hop_size, win_length = self.resolutions[index]
         window = getattr(self, f"window_{index}")
-        spec = torch.stft(x, fft_size, hop_size, win_length, window, return_complex=True)
+        return torch.stft(x, fft_size, hop_size, win_length, window, return_complex=True)
+
+    def _magnitude(self, x, index):
+        spec = self._complex_spec(x, index)
         return torch.clamp(spec.abs(), min=10**-3.5)
+
+    def compute_with_specs(self, x, y):
+        """Return ``(sc_loss, mag_loss, x_mags, y_mags, y_specs)`` so matching
+        multi-scale mel losses and ``LockedSpectralLoss`` reuse the exact same
+        STFTs without recomputing them."""
+        x, y = x.float(), y.float()
+        sc_loss = mag_loss = 0.0
+        x_mags, y_mags, y_specs = {}, {}, {}
+        for index, key in enumerate(self.resolutions):
+            x_spec = self._complex_spec(x, index)
+            with torch.no_grad():
+                y_spec = self._complex_spec(y, index)
+                y_raw_mag = y_spec.abs()
+                y_mag = torch.clamp(y_raw_mag, min=10**-3.5)
+            x_raw_mag = x_spec.abs()
+            x_mag = torch.clamp(x_raw_mag, min=10**-3.5)
+            sc_loss = sc_loss + torch.norm(y_mag - x_mag, p="fro") / torch.norm(y_mag, p="fro")
+            mag_loss = mag_loss + F.l1_loss(torch.log(y_mag), torch.log(x_mag))
+            x_mags[key] = x_raw_mag
+            y_mags[key] = y_raw_mag
+            y_specs[key] = y_spec
+        n = len(self.resolutions)
+        return sc_loss / n, mag_loss / n, x_mags, y_mags, y_specs
 
     def forward(self, x, y):
         """Predicted ``x`` and target ``y``, [B, T] each."""
-        x, y = x.float(), y.float()
-        sc_loss = mag_loss = 0.0
-        for index in range(len(self.resolutions)):
-            x_mag, y_mag = self._magnitude(x, index), self._magnitude(y, index)
-            sc_loss = sc_loss + torch.norm(y_mag - x_mag, p="fro") / torch.norm(y_mag, p="fro")
-            mag_loss = mag_loss + F.l1_loss(torch.log(y_mag), torch.log(x_mag))
-        return sc_loss / len(self.resolutions), mag_loss / len(self.resolutions)
+        sc_loss, mag_loss, _, _, _ = self.compute_with_specs(x, y)
+        return sc_loss, mag_loss
 
 
 class RandomScaleSpectralLoss(nn.Module):
@@ -568,14 +716,19 @@ class LockedSpectralLoss(nn.Module):
         for index, (fft_size, _, win_length) in enumerate(self.resolutions):
             window = torch.hann_window(win_length)
             # A sine's bin reads its amplitude.
-            self.register_buffer(f"window_{index}", window * 2 / window.sum(), persistent=False)
+            scale = 2.0 / float(window.sum().item())
+            self.register_buffer(f"window_{index}", window * scale, persistent=False)
+            setattr(self, f"scale_{index}", scale)
             setattr(self, f"bins_{index}", int(min(max_hz, sample_rate / 2) * fft_size / sample_rate) + 1)
+
+    def _compress(self, spec, index):
+        spec = spec[:, :getattr(self, f"bins_{index}")]
+        return spec * (spec.abs() + COMPRESSION_FLOOR) ** (self.compression - 1)
 
     def _spectrum(self, x, index):
         fft_size, hop_size, win_length = self.resolutions[index]
         spec = torch.stft(x, fft_size, hop_size, win_length, getattr(self, f"window_{index}"), return_complex=True)
-        spec = spec[:, :getattr(self, f"bins_{index}")]
-        return spec * (spec.abs() + COMPRESSION_FLOOR) ** (self.compression - 1)
+        return self._compress(spec, index)
 
     @torch.no_grad()
     def _alignment(self, pulses, target, f0, fft_size):
@@ -592,13 +745,26 @@ class LockedSpectralLoss(nn.Module):
         angle = 2 * math.pi * bins * lag[best] / fft_size - correlation.gather(1, best).angle()
         return torch.polar(torch.ones_like(angle), angle)
 
-    def forward(self, pulses, y, f0):
-        """``pulses`` and ``y`` [B, 1, T], ``f0`` [B, frames] (0 unvoiced)."""
+    def forward(self, pulses, y, f0, target_specs=None):
+        """``pulses`` and ``y`` [B, 1, T], ``f0`` [B, frames] (0 unvoiced).
+
+        When ``target_specs`` carries precomputed raw ``center=True`` Hann STFTs
+        of ``y`` keyed by ``(fft_size, hop_size, win_length)`` (from
+        ``SpectralLoss``), reuses them directly instead of recomputing STFT(y).
+        """
         with torch.autocast(y.device.type, enabled=False):
             pulses, y = pulses.squeeze(1).float(), y.squeeze(1).float()
             loss = 0.0
-            for index, (fft_size, hop_size, _) in enumerate(self.resolutions):
-                predicted, target = self._spectrum(pulses, index), self._spectrum(y, index)
+            for index, key in enumerate(self.resolutions):
+                fft_size, hop_size, _ = key
+                predicted = self._spectrum(pulses, index)
+                if target_specs is not None and key in target_specs:
+                    with torch.no_grad():
+                        raw_t = target_specs[key] * getattr(self, f"scale_{index}")
+                        target = self._compress(raw_t, index)
+                else:
+                    with torch.no_grad():
+                        target = self._spectrum(y, index)
                 frame = (torch.arange(target.shape[-1], device=y.device) * hop_size // self.hop_length)
                 frame_f0 = f0[:, frame.clamp(max=f0.shape[-1] - 1)].float()
                 predicted = predicted * self._alignment(predicted, target, frame_f0, fft_size)
@@ -617,12 +783,20 @@ class SyncEnvelopeLoss(nn.Module):
     shape and place across bands, in noise as in harmonics, which a magnitude
     averages away and the locked spectrum cannot see in noise."""
 
-    def __init__(self, sample_rate, hop_length, band_edges, harmonics=6, hop=256, delays=256):
+    def __init__(self, sample_rate, hop_length, band_edges, harmonics=6, hop=256, delays=256, decim=8):
         super().__init__()
         self.hop_length, self.hop = int(hop_length), int(hop)
         self.bands = chouwagan.EnvelopeLoss(sample_rate, band_edges)
-        window = torch.hann_window(int(nagi.LOCK_SECONDS * sample_rate) | 1, periodic=False)
+        full_win = int(nagi.LOCK_SECONDS * sample_rate) | 1
+        # A 40 ms Hann window has ~25 Hz cutoff (nearly 1000x below 24 kHz
+        # Nyquist), so 8x box-decimation before conv1d cuts MACs & activation
+        # VRAM by ~8x with <0.01% numerical difference.
+        self.decim = int(decim) if (decim > 1 and self.hop % int(decim) == 0 and full_win >= int(decim) * 8) else 1
+        self._full_win = full_win
+        dec_win = max(3, int(round(full_win / self.decim)) | 1)
+        window = torch.hann_window(dec_win, periodic=False)
         self.register_buffer("window", (window / window.sum()).view(1, 1, -1), persistent=False)
+        self._dec_stride = self.hop // self.decim
         order = torch.arange(1, harmonics + 1)
         self.register_buffer("order", order.view(1, -1, 1), persistent=False)
         angle = -2 * math.pi * order.view(-1, 1) * torch.arange(delays) / delays
@@ -637,10 +811,14 @@ class SyncEnvelopeLoss(nn.Module):
         angle = -2 * math.pi * torch.remainder(self.order * turns.unsqueeze(1), 1.0).float()
         moving = power.unsqueeze(2) * torch.polar(torch.ones_like(angle), angle).unsqueeze(1)
         batch, bands, harmonics, length = moving.shape
-        moving = torch.view_as_real(moving).permute(0, 1, 2, 4, 3).reshape(-1, 1, length)
-        moving = F.conv1d(moving, self.window, stride=self.hop).view(batch, bands, harmonics, 2, -1)
-        mean = F.conv1d(power.reshape(-1, 1, length), self.window, stride=self.hop).view(batch, bands, 1, -1)
-        return torch.complex(moving[:, :, :, 0], moving[:, :, :, 1]) / mean.clamp(min=1e-4), means > 1e-4
+        moving_2d = torch.view_as_real(moving).permute(0, 1, 2, 4, 3).reshape(-1, 1, length)
+        power_2d = power.reshape(-1, 1, length)
+        if self.decim > 1:
+            moving_2d = F.avg_pool1d(moving_2d, kernel_size=self.decim, stride=self.decim)
+            power_2d = F.avg_pool1d(power_2d, kernel_size=self.decim, stride=self.decim)
+        moving_c = F.conv1d(moving_2d, self.window, stride=self._dec_stride).view(batch, bands, harmonics, 2, -1)
+        mean = F.conv1d(power_2d, self.window, stride=self._dec_stride).view(batch, bands, 1, -1)
+        return torch.complex(moving_c[:, :, :, 0], moving_c[:, :, :, 1]) / mean.clamp(min=1e-4), means > 1e-4
 
     def forward(self, y_hat, y, turns, f0):
         """``y_hat`` and ``y`` [B, 1, T], ``turns`` [B, T] the locked cycle
@@ -653,7 +831,7 @@ class SyncEnvelopeLoss(nn.Module):
                 best = torch.einsum("bhf,hd->bdf", cross, self.delays).real.argmax(1)
             generated = generated * self.delays[:, best].permute(1, 0, 2).unsqueeze(1)
             error = (generated - target).abs().square().mean(2)
-            centre = torch.arange(error.shape[-1], device=y.device) * self.hop + self.window.shape[-1] // 2
+            centre = torch.arange(error.shape[-1], device=y.device) * self.hop + self._full_win // 2
             voiced = f0[:, (centre // self.hop_length).clamp(max=f0.shape[-1] - 1)] > 0
             weight = (audible & voiced.unsqueeze(1)).to(error.dtype)
             return (error * weight).sum() / weight.sum().clamp(min=1)
@@ -686,6 +864,7 @@ class SpectralLoss:
         else:
             self.label = f"mel x{self.weight:g}"
         self.stft = None
+        self._last_y_specs: dict | None = None
         if settings.get("c_stft"):
             self.stft = MultiResolutionSTFTLoss(
                 settings["loss_fft_sizes"], settings["loss_hop_sizes"], settings["loss_win_lengths"]
@@ -693,28 +872,49 @@ class SpectralLoss:
             self.stft_weight = settings["c_stft"]
             self.label += f" + MR-STFT x{self.stft_weight:g}"
 
-    def mel_error(self, y, y_hat):
+    def mel_error(self, y, y_hat, mel_y=None):
         """The per-band, per-frame absolute log-mel error of ``y_hat`` against
         ``y``, [B, 1, T] each -> [B, n_mels, T]."""
-        return (self.mel(y_hat.squeeze(1)) - self.mel(y.squeeze(1))).abs()
+        if mel_y is None:
+            with torch.no_grad():
+                mel_y = self.mel(y.squeeze(1))
+        return (self.mel(y_hat.squeeze(1)) - mel_y).abs()
 
-    def mel_l1(self, y, y_hat):
+    def mel_l1(self, y, y_hat, mel_y=None):
         """The log-mel L1 of ``y_hat`` against ``y``, [B, 1, T] each, at the
         loss mel's scale."""
-        return self.mel_error(y, y_hat).mean()
+        return self.mel_error(y, y_hat, mel_y=mel_y).mean()
 
-    def __call__(self, y, y_hat):
+    def __call__(self, y, y_hat, mel_y=None):
+        y_w, y_hat_w = y.squeeze(1), y_hat.squeeze(1)
+        x_mags = y_mags = None
+        self._last_y_specs = None
+        loss_stft = None
+        if self.stft is not None:
+            sc_loss, mag_loss, x_mags, y_mags, self._last_y_specs = self.stft.compute_with_specs(y_hat_w, y_w)
+            loss_stft = (sc_loss + mag_loss) * self.stft_weight
+
         if self.mel_scales:
-            y_w, y_hat_w = y.squeeze(1), y_hat.squeeze(1)
-            loss_mel = sum(
-                (scale(y_hat_w) - scale(y_w)).abs().mean() for scale in self.mel_scales
-            ) / len(self.mel_scales) * self.weight
+            mel_sum = 0.0
+            for scale in self.mel_scales:
+                key = (scale.n_fft, scale.hop_length, scale.win_length)
+                if x_mags is not None and key in x_mags:
+                    # Reuse the exact STFT magnitudes already computed for MR-STFT.
+                    with torch.autocast(y_w.device.type, enabled=False):
+                        m_hat = torch.log(torch.clamp(scale.basis @ x_mags[key].float(), min=1e-5))
+                        with torch.no_grad():
+                            m_ref = torch.log(torch.clamp(scale.basis @ y_mags[key].float(), min=1e-5))
+                        mel_sum = mel_sum + (m_hat - m_ref).abs().mean()
+                else:
+                    with torch.no_grad():
+                        m_ref = scale(y_w)
+                    mel_sum = mel_sum + (scale(y_hat_w) - m_ref).abs().mean()
+            loss_mel = (mel_sum / len(self.mel_scales)) * self.weight
         else:
-            loss_mel = self.mel_l1(y, y_hat) * self.weight
-        if self.stft is None:
+            loss_mel = self.mel_l1(y, y_hat, mel_y=mel_y) * self.weight
+
+        if loss_stft is None:
             return loss_mel
-        sc_loss, mag_loss = self.stft(y_hat.squeeze(1), y.squeeze(1))
-        loss_stft = (sc_loss + mag_loss) * self.stft_weight
         self.terms = {"loss_mel": loss_mel.detach(), "loss_stft": loss_stft.detach()}
         return loss_stft + loss_mel
 
@@ -823,6 +1023,7 @@ class Adversary:
         if self.highpass_hz > 0 and not self.sample_rate:
             raise ValueError("d_highpass_hz needs the sample rate")
         self._highpass = None
+        self._last_fmaps_real: dict | None = None
 
     def _input(self, x):
         if self.highpass_hz > 0:
@@ -875,47 +1076,96 @@ class Adversary:
         softplus one their training pairs with."""
         return generator_loss(outputs, use_softplus=self.san, hinge=self.hinge)
 
-    def discriminator_losses(self, y, fake):
+    def discriminator_losses(self, y, fake, prefiltered_y: bool = False):
         """D's loss and its real and fake parts; real and fake go through D
-        as one batch, one pass instead of two."""
-        joint = torch.cat((self._input(y), self._input(fake.detach())))
-        losses = self._loss(*_halves(self.train_net(joint, san_training=self.san), y.shape[0]))
+        as one batch, one pass instead of two. Also caches detached real
+        feature maps so the immediately following generator update skips a
+        redundant real-audio pass through every discriminator head."""
+        y_in = y if prefiltered_y else self._input(y)
+        joint = torch.cat((y_in, self._input(fake.detach())))
+        real, generated = _halves(self.train_net(joint, san_training=self.san), y.shape[0])
+        self._last_fmaps_real = {
+            name: [[t.detach() for t in head] for head in fmaps]
+            for name, (_, fmaps) in real.items()
+        }
+        losses = self._loss(real, generated)
         return tuple(loss / self.heads for loss in losses)
 
-    def discriminator_step(self, y, fake, scaler, autocast):
+    def discriminator_step(self, y, fake, scaler, autocast, prefiltered_y: bool = False):
         """``discriminator_losses`` under ``branchwise``: each family's
         backward is run here, into gradients the caller steps on. Returns D's
         loss and its real and fake parts, detached."""
-        joint = torch.cat((self._input(y), self._input(fake.detach())))
+        y_in = y if prefiltered_y else self._input(y)
+        joint = torch.cat((y_in, self._input(fake.detach())))
         totals = [y.new_zeros(()) for _ in range(3)]
+        cached_real = {}
         for name, family in self.net.items():
             with autocast():
                 real, generated = _halves(family(joint, san_training=self.san), y.shape[0])
+                cached_real[name] = [[t.detach() for t in head] for head in real[1]]
                 losses = self._loss({name: real}, {name: generated})
             loss = losses[0] / self.heads
             (loss if scaler is None else scaler.scale(loss)).backward()
             totals = [total + part.detach() / self.heads for total, part in zip(totals, losses)]
+        self._last_fmaps_real = cached_real
         return totals
 
-    def generator_gradient(self, y, leaf, adv_scale: float, grad_scale: float):
+    def generator_gradient(self, y, leaf, adv_scale: float, grad_scale: float, prefiltered_y: bool = False):
         """The generator's adversarial (times ``adv_scale``) and
         feature-matching losses through the frozen discriminator, detached,
         and their gradient at ``leaf``, the output as an FP32 leaf. Each
         family's gradient is taken there and its graph freed, for the memory
         of the largest instead of their sum. ``grad_scale`` is the
         GradScaler's, which keeps an FP16 gradient from underflowing."""
-        y = self._input(y)
-        gradient = torch.zeros_like(leaf)
-        loss_adv = loss_fm = y.new_zeros(())
-        for family in self.net.values():
-            outputs, fmaps = family(self._input(leaf))
-            with torch.no_grad():
-                _, fmaps_real = family(y)
-            adv = self._adversarial(outputs) / self.heads
-            fm = feature_loss(fmaps_real, fmaps, self.fm_relative) / self.heads
-            (part,) = torch.autograd.grad((adv * adv_scale + fm) * grad_scale, leaf)
-            gradient += part.float() / grad_scale
-            loss_adv, loss_fm = loss_adv + adv.detach(), loss_fm + fm.detach()
+        fmaps_cache = self._last_fmaps_real
+        self._last_fmaps_real = None
+        y_in = None if fmaps_cache is not None else (y if prefiltered_y else self._input(y))
+
+        # Apply D's input filter (50 Hz high-pass / DC removal) ONCE to ``leaf``
+        # rather than once per discriminator family.
+        needs_filter = self.highpass_hz > 0 or self.remove_dc
+        if needs_filter:
+            leaf_filtered = self._input(leaf)
+            leaf_d = leaf_filtered.detach().requires_grad_(True)
+        else:
+            leaf_filtered = leaf
+            leaf_d = leaf
+
+        if not self.branchwise:
+            # Single unified pass through all discriminator families + 1 autograd.grad call.
+            out_dict = self.train_net(leaf_d, san_training=False)
+            if fmaps_cache is None:
+                with torch.no_grad():
+                    real_dict = self.train_net(y_in, san_training=False)
+                fmaps_cache = {name: fmaps for name, (_, fmaps) in real_dict.items()}
+            loss_adv_g = loss_fm_g = y.new_zeros(())
+            for name, (outputs, fmaps) in out_dict.items():
+                loss_adv_g = loss_adv_g + self._adversarial(outputs) / self.heads
+                loss_fm_g = loss_fm_g + feature_loss(fmaps_cache[name], fmaps, self.fm_relative) / self.heads
+            (part,) = torch.autograd.grad((loss_adv_g * adv_scale + loss_fm_g) * grad_scale, leaf_d)
+            gradient_d = part.float() / grad_scale
+            loss_adv, loss_fm = loss_adv_g.detach(), loss_fm_g.detach()
+        else:
+            gradient_d = torch.zeros_like(leaf_d)
+            loss_adv = loss_fm = y.new_zeros(())
+            for name, family in self.net.items():
+                outputs, fmaps = family(leaf_d)
+                if fmaps_cache is not None and name in fmaps_cache:
+                    fmaps_real = fmaps_cache[name]
+                else:
+                    with torch.no_grad():
+                        _, fmaps_real = family(y_in)
+                adv = self._adversarial(outputs) / self.heads
+                fm = feature_loss(fmaps_real, fmaps, self.fm_relative) / self.heads
+                (part,) = torch.autograd.grad((adv * adv_scale + fm) * grad_scale, leaf_d)
+                gradient_d += part.float() / grad_scale
+                loss_adv, loss_fm = loss_adv + adv.detach(), loss_fm + fm.detach()
+
+        if needs_filter:
+            (gradient,) = torch.autograd.grad(leaf_filtered, leaf, grad_outputs=gradient_d)
+            gradient = gradient.float()
+        else:
+            gradient = gradient_d
         return loss_adv, loss_fm, gradient
 
 
@@ -1153,10 +1403,12 @@ def train(ranks: Ranks, spec_path: str) -> None:
     # from the base rate.
     lr_scheduler = str(settings.get("lr_scheduler", "exp decay epoch"))
     lr_final_ratio = settings.get("lr_final_ratio")
+    wsd_decay_share = float(settings.get("wsd_decay_share", 0.15))
     schedule = dict(
         exp_decay_gamma=float(settings["lr_decay"]), total_epoch_count=int(spec["total_epochs"]),
         epoch_str=epoch, global_step=step, train_loader=loader, fresh_start=not start.resumed,
         lr_final_ratio=None if lr_final_ratio is None else float(lr_final_ratio),
+        wsd_decay_share=wsd_decay_share,
     )
     step_schedulers = lr_scheduler in STEP_SCHEDULERS
     scheduler_g, _ = prepare_schedulers(optim_g, optim_d, lr_scheduler, "none", **schedule)
@@ -1171,6 +1423,19 @@ def train(ranks: Ranks, spec_path: str) -> None:
     # explodes without them.
     lr_warmup = int(settings.get("warmup_steps", 0))
     adv_warmup = int(settings.get("adv_warmup_steps", 0))
+    ttur = (
+        AdaptiveTTUR(
+            aux_steps=aux_steps,
+            warmup_steps=lr_warmup,
+            total_steps=int(spec["total_epochs"]) * len(loader),
+            min_d_scale=float(settings.get("ttur_min_d_scale", 0.5)),
+            max_d_scale=float(settings.get("ttur_max_d_scale", 1.3)),
+            low_loss_d=float(settings.get("ttur_low_loss_d", 0.35)),
+            high_loss_d=float(settings.get("ttur_high_loss_d", 1.35)),
+        )
+        if lr_scheduler == "adaptive ttur wsd step"
+        else None
+    )
 
     compile_d = bool(settings.get("compile_discriminator", False))
     enable_discriminator_compile(
@@ -1198,9 +1463,14 @@ def train(ranks: Ranks, spec_path: str) -> None:
     reference = dataset.reference() if main_rank else None
     total_epochs = int(spec["total_epochs"])
     save_every = max(1, int(spec["save_every"]))
+    if ttur is not None and start.ttur_state is not None:
+        ttur.load_state_dict(start.ttur_state)
     # Only the generator's input: the target, the losses, D's input and the
     # held-out evaluation stay on the real mel.
-    degradation = min(1.0, max(0.0, float(spec.get("mel_degradation", 0.0))))
+    total_steps = max(1, total_epochs * len(loader))
+    mel_deg_schedule = build_mel_degradation_schedule(
+        spec, settings, total_steps, saved_schedule=start.mel_degradation
+    )
     c_harmonic = float(settings.get("c_harmonic", 0.0))
     # ``c_harmonic_peak``: the same loss's per-harmonic peak term.
     c_harmonic_peak = float(settings.get("c_harmonic_peak", 0.0))
@@ -1230,8 +1500,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
         if settings.get("grad_clip_by_group") and isinstance(net_g, sifigan.SiFiGAN) and math.isfinite(grad_clip)
         else None
     )
-    # Nagi's pulses locked to the target's fundamental, and their complex spectrum against its.
-    phase_lock = isinstance(net_g, nagi.Nagi) and bool(settings.get("phase_lock", False))
+    # Nagi / Nagi-STFT v2 pulses locked to the target's fundamental, and their complex spectrum against its.
+    phase_lock = isinstance(net_g, (nagi.Nagi, nagi_stft_v2.NagiSTFTv2)) and bool(settings.get("phase_lock", False))
     c_locked = float(settings.get("c_locked", 0.0)) if phase_lock else 0.0
     locked_loss = LockedSpectralLoss(
         sample_rate, data["hop_length"], settings["loss_fft_sizes"], settings["loss_hop_sizes"],
@@ -1256,6 +1526,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
     c_rf_x1_mel = float(settings.get("c_rf_x1_mel", 1.0)) if is_rf else 0.0
     # Clips trained without the measured contrast, as inference runs.
     contrast_dropout = float(settings.get("contrast_dropout", 0.0))
+    # Mild pitch jitter on generator input F0 for inference pitch-tracker robustness.
+    f0_jitter_cents = float(settings.get("f0_jitter_cents", 0.0))
     # Clips rendered without Nagi's free branch, so the filtered sources stay whole without it.
     free_dropout = float(settings.get("free_dropout", 0.0)) if getattr(net_g, "free_head", None) is not None else 0.0
 
@@ -1275,6 +1547,11 @@ def train(ranks: Ranks, spec_path: str) -> None:
                  + (f", n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, {net_g.channels} channels, "
                     f"pool {net_g.pool}" + (", checkpoint_2d" if net_g.checkpoint_2d else "")
                     if isinstance(net_g, nagi_stft.NagiSTFT) else "")
+                 + (f", ERB {net_g.erb_bands}, n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, "
+                    f"{net_g.channels}ch, pool {net_g.pool}"
+                    + (", causal" if net_g.causal else "")
+                    + (", checkpoint_2d" if net_g.checkpoint_2d else "")
+                    if isinstance(net_g, nagi_stft_v2.NagiSTFTv2) else "")
                  + (f", latent {net_g.latent_dim}, n_fft {net_g.n_fft}, stft hop {net_g.stft_hop}, "
                     f"{net_g.channels} channels, pool {net_g.pool}, c_kl {c_kl:g}"
                     + (", checkpoint_2d" if net_g.checkpoint_2d else "")
@@ -1295,7 +1572,7 @@ def train(ranks: Ranks, spec_path: str) -> None:
                 ("Clips", f"{len(dataset)} ({len(loader)} steps per epoch)"
                  + (f", {held_out} held out" if held_out else "")),
                 ("Batch size", batch_size),
-                ("Mel degradation", f"{degradation:g}" if degradation > 0 else "off"),
+                ("Mel degradation", describe_mel_degradation(mel_deg_schedule)),
                 ("Volume augmentation", f"{volume_prob:g}" if volume_prob > 0 else "off"),
                 ("Epochs", f"{epoch} -> {total_epochs}, saving every {save_every}"),
                 ("Starting point", start.starting_point),
@@ -1304,6 +1581,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
                 ("Device", (torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU")
                            + (f" x {ranks.world} GPUs" if ranks.world > 1 else "")),
                 ("Optimizer", f"AdamW, lr {learning_rate:g}, {lr_scheduler} {settings['lr_decay']}"
+                 + (f", decay share {100 * wsd_decay_share:g}%"
+                    if lr_scheduler in ("wsd step", "adaptive ttur wsd step") else "")
                  + (f", final ratio {lr_final_ratio}" if lr_final_ratio is not None else "")
                  + (f", warmup {lr_warmup} steps" if lr_warmup > 0 else "")
                  + (f", filter weight decay {filter_decay:g}" if decayed else "")
@@ -1380,7 +1659,9 @@ def train(ranks: Ranks, spec_path: str) -> None:
              "architecture": generator_architecture(net_g),
              "scaler": scaler.state_dict() if scaler is not None else None,
              "amp_skipped_steps": skipped, "plateau": {**plateau.state_dict(), "metric": plateau_metric},
-             "aux_steps": aux_steps},
+             "aux_steps": aux_steps,
+             "mel_degradation": mel_deg_schedule,
+             "ttur": ttur.state_dict() if ttur is not None else None},
             {"model": net_d.state_dict(), "optimizer": optim_d.state_dict(),
              "epoch": finished, "step": step, "discriminator": "original"},
             export_payload(config, hparams, ema),
@@ -1389,6 +1670,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
     # ``save_steps``: also inside an epoch, for one too long to lose.
     save_steps = int(spec.get("save_steps") or 0)
     recorder = EpochRecorder()
+    best_val_mel = float("inf")
+    val_no_improve = 0
     net_g.train()
     net_d.train()
     while epoch <= total_epochs:
@@ -1408,11 +1691,19 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     mel, y = volume_augment(mel, y, volume_prob)
                 mel = normalize_mel(mel, data)
                 aux_only = step < aux_steps
-                lr_scale = ramp(step, lr_warmup) * plateau.scale
-                d_lr_scale = ramp(step - aux_steps, lr_warmup) * plateau.scale
+                ttur_g = ttur.g_scale(step) if ttur is not None else 1.0
+                ttur_d = ttur.d_scale(step) if ttur is not None else 1.0
+                lr_scale = ramp(step, lr_warmup) * plateau.scale * ttur_g
+                d_lr_scale = ramp(step - aux_steps, lr_warmup) * plateau.scale * ttur_d
                 adv_weight = ramp(step - aux_steps, adv_warmup)
 
-                g_mel = degrade_mel(mel, degradation) if degradation > 0 else mel
+                cur_degradation = scheduled_mel_degradation(step, mel_deg_schedule)
+                g_mel = degrade_mel(mel, cur_degradation) if cur_degradation > 0 else mel
+                if f0_jitter_cents > 0:
+                    delta_c = (torch.rand(f0.shape[0], 1, device=device) * 2.0 - 1.0) * f0_jitter_cents
+                    g_f0 = torch.where(f0 > 0, f0 * torch.exp2(delta_c / 1200.0), f0)
+                else:
+                    g_f0 = f0
                 # The per-module metrics are measured on the step that writes them.
                 measure_modules = (step + 1) % rolling == 0
                 if isinstance(net_g, sifigan.SiFiGAN):
@@ -1431,7 +1722,7 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     rf_alpha = nagi_rf.mean_flow_alpha(run_progress, mean_flow_alpha_share, mean_flow_alpha_min)
                 with autocast():
                     if is_vae:
-                        y_hat, aux = train_g(g_mel, f0, audio=y, return_aux=True, kl_free_bits=kl_free_bits)
+                        y_hat, aux = train_g(g_mel, g_f0, audio=y, return_aux=True, kl_free_bits=kl_free_bits)
                         ddsp_audio = aux.get("ddsp")
                         kl_raw = aux["kl"]
                         with torch.no_grad():
@@ -1444,40 +1735,58 @@ def train(ranks: Ranks, spec_path: str) -> None:
                         ddsp_audio = None
                         kl_raw = None
                         y_hat, rf_aux = train_g(
-                            g_mel, f0, *conditions,
+                            g_mel, g_f0, *conditions,
                             rf_target=y, rf_aux_only=aux_only,
                             rf_mean_ratio=mean_flow_ratio, rf_alpha=rf_alpha,
                             rf_gan_steps=rf_gan_steps,
                         )
+                    elif isinstance(net_g, nagi_stft_v2.NagiSTFTv2) and (c_ddsp > 0 or c_ddsp_guard > 0 or phase_lock):
+                        kl_raw = None
+                        y_hat, aux = train_g(
+                            g_mel, g_f0, *conditions,
+                            return_aux=True,
+                            target=y if phase_lock else None,
+                        )
+                        ddsp_audio = aux.get("ddsp")
+                        pulses = aux.get("harmonic")
                     elif c_ddsp > 0 or c_ddsp_guard > 0:
                         kl_raw = None
-                        y_hat, aux = train_g(g_mel, f0, *conditions, return_aux=True)
+                        pulses = None
+                        y_hat, aux = train_g(g_mel, g_f0, *conditions, return_aux=True)
                         ddsp_audio = aux["ddsp"]
                     elif phase_lock:
                         ddsp_audio = None
                         kl_raw = None
-                        y_hat, pulses = train_g(g_mel, f0, *conditions, target=y, return_harmonic=True)
+                        y_hat, pulses = train_g(g_mel, g_f0, *conditions, target=y, return_harmonic=True)
                     else:
                         ddsp_audio = None
                         kl_raw = None
-                        y_hat = train_g(g_mel, f0, *conditions)
+                        pulses = None
+                        y_hat = train_g(g_mel, g_f0, *conditions)
                 if free_dropout > 0:
                     net_g.free_keep = None
                 grad_norm_d = None
+                y_d_in = None if aux_only else adversary._input(y)
                 if aux_only:
                     loss_d = loss_d_real = loss_d_fake = y.new_zeros(())
                 elif adversary.branchwise:
                     optim_d.zero_grad(set_to_none=True)
-                    loss_d, loss_d_real, loss_d_fake = adversary.discriminator_step(y, y_hat, scaler, autocast)
+                    loss_d, loss_d_real, loss_d_fake = adversary.discriminator_step(
+                        y_d_in, y_hat, scaler, autocast, prefiltered_y=True
+                    )
                     grad_norm_d = backward(None, optim_d, net_d.parameters(), scaler, grad_clip, step, d_lr_scale)
                     normalize_san_weights(net_d, optim_d)
                 else:
                     with autocast():
-                        loss_d, loss_d_real, loss_d_fake = adversary.discriminator_losses(y, y_hat)
+                        loss_d, loss_d_real, loss_d_fake = adversary.discriminator_losses(
+                            y_d_in, y_hat, prefiltered_y=True
+                        )
                     optim_d.zero_grad(set_to_none=True)
                     grad_norm_d = backward(loss_d, optim_d, net_d.parameters(), scaler, grad_clip, step, d_lr_scale)
                     # A no-op without SAN heads.
                     normalize_san_weights(net_d, optim_d)
+                if not aux_only and ttur is not None and (step % 16 == 0 or step == aux_steps):
+                    ttur.update(loss_d.detach().float().item(), step, dt=16 if step > aux_steps else 1)
 
                 # The generator update reads D and never trains it: frozen, its
                 # backward skips D's weight gradients and still reaches y_hat.
@@ -1486,18 +1795,25 @@ def train(ranks: Ranks, spec_path: str) -> None:
                 # sent through G once; each loss's graph is freed as it goes.
                 net_d.requires_grad_(False)
                 leaf = y_hat.detach().float().requires_grad_(True)
+                mel_y = None
+                mel_ddsp = None
+                if ddsp_audio is not None or not spectral_loss.mel_scales:
+                    with torch.no_grad():
+                        mel_y = spectral_loss.mel(y.squeeze(1))
                 with autocast():
-                    loss_mel = spectral_loss(y, leaf)
+                    loss_mel = spectral_loss(y, leaf, mel_y=mel_y)
                     if is_rf and aux_only:
                         # Weight 1-step x1_hat spectral loss by t^2 near the data endpoint.
                         loss_rec = loss_mel * (c_rf_x1_mel * rf_aux["t_weight"].mean())
                     else:
                         loss_rec = loss_mel
+                    if ddsp_audio is not None:
+                        mel_ddsp = spectral_loss.mel(ddsp_audio.squeeze(1))
                     if ddsp_audio is not None and c_ddsp_guard > 0:
                         # One-sided per band: never worse than the DDSP render,
                         # but do not pull the output down where DDSP is worse.
-                        error_wave = spectral_loss.mel_error(y, leaf)
-                        error_ddsp = spectral_loss.mel_error(y, ddsp_audio.detach())
+                        error_wave = spectral_loss.mel_error(y, leaf, mel_y=mel_y)
+                        error_ddsp = (mel_ddsp.detach() - mel_y).abs()
                         loss_ddsp_guard = F.relu(error_wave - error_ddsp).mean() * c_ddsp_guard
                         loss_rec = loss_rec + loss_ddsp_guard
                     if harmonic_loss is not None:
@@ -1522,7 +1838,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
                         torch.nn.utils.parametrize.cached() if adversary.cache_weights else nullcontext()
                     ):
                         loss_adv, loss_fm, gradient_d = adversary.generator_gradient(
-                            y, leaf, adv_weight, 1.0 if scaler is None else scaler.get_scale()
+                            y_d_in, leaf, adv_weight, 1.0 if scaler is None else scaler.get_scale(),
+                            prefiltered_y=True,
                         )
                     if adversary.adv_balance > 0:
                         balance = adversary.adv_balance * gradient.norm() / gradient_d.norm().clamp_min(1e-12)
@@ -1538,13 +1855,13 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     loss_kl = kl_raw * (c_kl * ramp(step, kl_warmup_steps))
                     loss_g, loss_total = loss_g + loss_kl, loss_total + loss_kl.detach()
                 if ddsp_audio is not None:
-                    loss_ddsp = spectral_loss.mel_l1(y, ddsp_audio) * c_ddsp
+                    loss_ddsp = (mel_ddsp - mel_y).abs().mean() * c_ddsp
                     loss_g, loss_total = loss_g + loss_ddsp, loss_total + loss_ddsp.detach()
                 if source_loss is not None:
                     loss_source = source_loss(net_g.excitation, y, f0) * c_source
                     loss_g, loss_total = loss_g + loss_source, loss_total + loss_source.detach()
                 if locked_loss is not None:
-                    loss_locked = locked_loss(pulses, y, f0) * c_locked
+                    loss_locked = locked_loss(pulses, y, f0, target_specs=spectral_loss._last_y_specs) * c_locked
                     loss_g, loss_total = loss_g + loss_locked, loss_total + loss_locked.detach()
                 optim_g.zero_grad(set_to_none=True)
                 if scaler is None:
@@ -1588,6 +1905,8 @@ def train(ranks: Ranks, spec_path: str) -> None:
                         losses["loss_harmonic_peak"] = loss_harmonic_peak
                 if adversary.adv_balance > 0:
                     losses["adv_scale"] = balance
+                if mel_deg_schedule["target"] > 0:
+                    losses["diag_mel_degradation"] = y.new_tensor(cur_degradation)
                 if kl_raw is not None and c_kl > 0:
                     losses["loss_kl"] = loss_kl
                 if vae_diag is not None:
@@ -1630,6 +1949,18 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     if main_rank:
                         writer.add_scalar("val/mel", val_mel, step)
                         writer.add_scalar("val/mrstft", val_stft, step)
+                        if val_mel < best_val_mel - 1e-4:
+                            best_val_mel = val_mel
+                            val_no_improve = 0
+                            marker = " *BEST*"
+                        else:
+                            val_no_improve += 1
+                            marker = f" (no_improve={val_no_improve})"
+                        info(
+                            f"VAL step={step} | val/mel={val_mel:.4f} | val/mrstft={val_stft:.4f} "
+                            f"| best_mel={best_val_mel:.4f}{marker}",
+                            tag=TAG,
+                        )
                     if plateau_metric == "val" and step > plateau_start:
                         plateau_update(plateau, plateau_metric, val_mel, writer, step)
                 for key, value in (("grad_norm_d", grad_norm_d), ("grad_norm_g", grad_norm_g)):
@@ -1649,14 +1980,16 @@ def train(ranks: Ranks, spec_path: str) -> None:
                     emit_machine_progress(epoch, total_epochs, batch_index + 1, len(loader), step, metrics, 0)
                     if step % rolling == 0:
                         scalars = {
-                            "learning_rate/lr_d": optim_d.param_groups[0]["lr"] * plateau.scale,
-                            "learning_rate/lr_g": optim_g.param_groups[0]["lr"] * plateau.scale,
+                            "learning_rate/lr_d": optim_d.param_groups[0]["lr"] * plateau.scale * (ttur.d_scale(step) if ttur is not None else 1.0),
+                            "learning_rate/lr_g": optim_g.param_groups[0]["lr"] * plateau.scale * (ttur.g_scale(step) if ttur is not None else 1.0),
                             **stats.scalars(),
                             **{
                                 f"{'stream' if key.startswith('stream_') else 'grad'}/{key}": value.item()
                                 for key, value in module_metrics.items() if torch.isfinite(value)
                             },
                         }
+                        if ttur is not None:
+                            scalars["learning_rate/ttur_d_scale"] = ttur.d_scale(step)
                         if plateau_interval > 0:
                             scalars["learning_rate/plateau_scale"] = plateau.scale
                         if is_rf:

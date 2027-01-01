@@ -15,8 +15,9 @@ from torch.utils.data import Dataset
 
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.algorithm.energy import frame_energy
+from rvc.lib.feature_io import load_feature_npy
 from rvc.lib.paths import LOGS_DIR, MODELS_DIR, ROOT
-from rvc.rectified.aperiodicity import aperiodicity, tension
+from rvc.rectified.aperiodicity import aperiodicity, aperiodicity_and_tension, tension
 from rvc.rectified.chouwagan import CONTRAST_SCALE, BandContrast
 from rvc.rectified.flow import Conditioning
 from rvc.rectified.mel import LogMel
@@ -323,6 +324,76 @@ class Reference(NamedTuple):
     inputs: Conditioning
 
 
+def reflect_crop_audio(
+    audio: torch.Tensor, start_sample: int, length_samples: int, margin: int
+) -> tuple[torch.Tensor, int, int]:
+    """Slice ``audio[start_sample - margin : start_sample + length_samples + margin]``
+    matching ``LogMel``'s clip-boundary reflection padding.
+
+    Returns ``(chunk, zero_left, zero_right)`` where ``chunk`` has length
+    ``length_samples + 2 * margin``, ``chunk[margin : margin + length_samples]``
+    is ``audio[start_sample : start_sample + length_samples]``, and
+    ``zero_left`` / ``zero_right`` count samples lying outside ``[0, len(audio))``
+    (so zero-padded transforms like ``BandContrast`` can mask them cleanly).
+    """
+    orig_len = int(audio.shape[-1])
+    margin = int(margin)
+    stop_sample = int(start_sample) + int(length_samples)
+    if margin <= 0:
+        end = min(stop_sample, orig_len)
+        seg = audio[start_sample:end]
+        if seg.shape[-1] < length_samples:
+            seg = F.pad(seg, (0, length_samples - seg.shape[-1]))
+        return seg, 0, max(0, stop_sample - orig_len)
+
+    # Ensure enough samples for reflection (mirrors LogMel's short-clip padding).
+    work = audio
+    if work.shape[-1] <= margin:
+        work = F.pad(work, (0, margin + 1 - work.shape[-1]))
+    work_len = int(work.shape[-1])
+
+    avail_left = min(int(start_sample), margin)
+    need_left = margin - avail_left
+    if need_left > 0:
+        left_real = work[0:avail_left]
+        left_refl = work[1 : need_left + 1].flip(0)
+        left = torch.cat((left_refl, left_real), dim=0)
+    else:
+        left = work[start_sample - margin : start_sample]
+
+    mid_end = min(stop_sample, orig_len)
+    mid = work[start_sample:mid_end]
+    if mid.shape[-1] < length_samples:
+        mid = F.pad(mid, (0, length_samples - mid.shape[-1]))
+
+    avail_right = max(0, min(orig_len - stop_sample, margin))
+    need_right = margin - avail_right
+    if need_right > 0:
+        right_real = work[stop_sample : stop_sample + avail_right]
+        # Reflect around the last sample of ``work`` (matching F.pad(..., mode="reflect")).
+        # If stop_sample exceeded orig_len, pad the extra right overhang with zeros.
+        refl_end = work_len - 1
+        refl_start = max(0, refl_end - need_right)
+        right_refl = work[refl_start:refl_end].flip(0)
+        if right_refl.shape[-1] < need_right:
+            right_refl = F.pad(right_refl, (0, need_right - right_refl.shape[-1]))
+        right = torch.cat((right_real, right_refl), dim=0)
+    else:
+        right = work[stop_sample : stop_sample + margin]
+
+    zero_left = max(0, margin - int(start_sample))
+    zero_right = max(0, stop_sample + margin - orig_len)
+    return torch.cat((left, mid, right), dim=0), zero_left, zero_right
+
+
+def _mel_margin_frames(mel: LogMel, contrast, hop: int, key_shift: float = 0.0) -> int:
+    """Minimum frames of audio context on each side so STFTs match full-clip values."""
+    win = int(round(mel.win_length * (2.0 ** (float(key_shift) / 12.0))))
+    mel_half = max(0, (win - hop + 1) // 2)
+    contrast_half = (contrast.fft_size // 2 - hop // 2) if contrast is not None else 0
+    return max(1, math.ceil(max(mel_half, contrast_half) / max(1, hop)))
+
+
 class RectifiedDataset(Dataset):
     """Clips from an extracted RVC experiment.
 
@@ -405,6 +476,21 @@ class RectifiedDataset(Dataset):
         curve = smooth_curve(tension(audio, self.sample_rate, f0, feature_frames), TENSION_SMOOTH_SECONDS)
         return curve_to_mel_rate(curve, frames, self.sample_rate, hop)
 
+    def _breathiness_and_tension(self, audio, f0, frames, hop):
+        """Smoothed breathiness and tension per mel frame from a single STFT pass."""
+        feature_frames = audio.shape[-1] // (self.sample_rate // FEATURE_RATE)
+        ap, tr = aperiodicity_and_tension(
+            audio, self.sample_rate, f0, feature_frames, need_tension=self.tension
+        )
+        breath = curve_to_mel_rate(smooth_curve(ap), frames, self.sample_rate, hop)
+        if not self.tension:
+            strain = torch.zeros(audio.shape[0], frames, device=audio.device, dtype=breath.dtype)
+        else:
+            strain = curve_to_mel_rate(
+                smooth_curve(tr, TENSION_SMOOTH_SECONDS), frames, self.sample_rate, hop
+            )
+        return breath, strain
+
     def _with_contrast(self, mel, audio, f0, hop, scale=1.0):
         """``mel`` [n_mels, frames] with the band contrast after it, for a flow
         that learns it; ``f0`` [frames] is the audio's own pitch, and
@@ -417,7 +503,7 @@ class RectifiedDataset(Dataset):
     def content(self, index):
         """Clip ``index``'s content at ``FEATURE_RATE``, [time, channels]."""
         return upsample_content(
-            torch.from_numpy(np.load(self.entries[index][1], allow_pickle=False).astype(np.float32)),
+            torch.from_numpy(load_feature_npy(self.entries[index][1])),
             self.data["content_interpolation"],
             factor=self.content_upsample,
         )
@@ -444,18 +530,26 @@ class RectifiedDataset(Dataset):
             f0 = F.pad(f0, (0, self.segment_frames - f0.shape[0]))
             frames = self.segment_frames
         audio = audio[: frames * self.hop]
-        with torch.no_grad():
-            mel = self.mel(audio.unsqueeze(0))[0, :, :frames]
         if self.augment:
             start = random.randint(0, frames - self.segment_frames)
         else:
             start = (frames - self.segment_frames) // 2
         stop = start + self.segment_frames
-        return mel[:, start:stop], f0[start:stop], audio[start * self.hop : stop * self.hop]
+        # Crop before LogMel with an STFT margin so every frame matches full-clip STFT.
+        margin = _mel_margin_frames(self.mel, None, self.hop)
+        pad_left = min(start, margin)
+        pad_right = min(frames - stop, margin)
+        crop_start = start - pad_left
+        crop_stop = stop + pad_right
+        with torch.no_grad():
+            mel = self.mel(audio[crop_start * self.hop : crop_stop * self.hop].unsqueeze(0))[
+                0, :, pad_left : pad_left + self.segment_frames
+            ]
+        return mel, f0[start:stop], audio[start * self.hop : stop * self.hop]
 
     def _flow_item(self, audio, source_f0, content, sid):
         """A crop shifted and stretched as ``features`` does, both drawn when
-        augmenting."""
+        augmenting, cropped BEFORE computing STFT/DSP features."""
         key_shift, hop = 0.0, self.hop
         if not self.raw_audio:
             if self.augment and self.key_shift_range > 0 and random.random() < self.key_shift_prob:
@@ -463,16 +557,94 @@ class RectifiedDataset(Dataset):
             if self.augment and self.stretch_prob > 0 and random.random() < self.stretch_prob:
                 low, high = self.stretch_range
                 hop = int(round(self.hop * low * (high / low) ** random.random()))
-        item = self.features(audio, source_f0, content, sid, key_shift, hop)
-        frames = item.f0.shape[0]
+        frames = min(
+            audio.shape[0] // hop,
+            mel_frames(source_f0.shape[0], self.sample_rate, hop),
+            mel_frames(content.shape[0], self.sample_rate, hop),
+        )
         length = min(frames, self.segment_frames)
         start = random.randint(0, frames - length) if self.augment else 0
         stop = start + length
-        mel = item.mel[start * hop : stop * hop] if self.raw_audio else item.mel[:, start:stop]
-        return item._replace(
-            mel=mel, content=item.content[start:stop], f0=item.f0[start:stop],
-            energy=item.energy[start:stop], breathiness=item.breathiness[start:stop],
-            tension=item.tension[start:stop],
+        audio = audio[: frames * hop]
+        content_mel = to_mel_rate(content, frames, self.sample_rate, hop)[start:stop]
+        own_f0_full = f0_to_mel_rate(source_f0, frames, self.sample_rate, hop)
+        f0 = own_f0_full[start:stop] * 2.0 ** (key_shift / 12.0)
+
+        # Crop audio with STFT + smoothing margin before computing features.
+        stft_margin = _mel_margin_frames(self.mel, self.contrast, hop, key_shift)
+        smooth_margin_sec = max(SMOOTH_SECONDS, TENSION_SMOOTH_SECONDS if self.tension else SMOOTH_SECONDS) * 0.5 + 0.04
+        curve_margin = max(stft_margin, math.ceil(smooth_margin_sec * self.sample_rate / max(1, hop)) + 1)
+
+        if self.raw_audio:
+            mel = audio[start * hop : stop * hop]
+        else:
+            pad_l = min(start, stft_margin)
+            pad_r = min(frames - stop, stft_margin)
+            c_start, c_stop = start - pad_l, stop + pad_r
+            c_frames = c_stop - c_start
+            audio_stft = audio[c_start * hop : c_stop * hop]
+            with torch.no_grad():
+                mel = self.mel(audio_stft.unsqueeze(0), key_shift, hop)[0, :, :c_frames]
+            mel = self._with_contrast(mel, audio_stft, own_f0_full[c_start:c_stop], hop, 2.0 ** (key_shift / 12.0))
+            mel = mel[:, pad_l : pad_l + length]
+
+        # Curves over cropped window with smoothing margin (or full clip if short).
+        cp_l = min(start, curve_margin)
+        cp_r = min(frames - stop, curve_margin)
+        cc_start, cc_stop = start - cp_l, stop + cp_r
+        cc_frames = cc_stop - cc_start
+        if cc_start == 0 and cc_stop == frames:
+            audio_c = audio.unsqueeze(0)
+            f0_c = source_f0.unsqueeze(0)
+        else:
+            feat_hop = self.sample_rate // FEATURE_RATE
+            s0 = cc_start * hop
+            s1 = cc_stop * hop
+            # Align start to exact FEATURE_RATE sample boundary so f0_c aligns with audio_c.
+            f0_idx0 = s0 // feat_hop
+            s0_aligned = f0_idx0 * feat_hop
+            audio_c = audio[s0_aligned:s1].unsqueeze(0)
+            feat_len = max(1, (s1 - s0_aligned) // feat_hop)
+            f0_c = source_f0[f0_idx0 : f0_idx0 + feat_len].unsqueeze(0)
+            # Recompute local frame mapping from s0_aligned.
+            local_audio_offset_frames = (s0 - s0_aligned) / hop
+            energy_full = smooth_curve(frame_energy(audio_c, self.sample_rate, feat_len))
+            ap, tr = aperiodicity_and_tension(audio_c, self.sample_rate, f0_c, feat_len, need_tension=self.tension)
+            breath_full = smooth_curve(ap)
+            strain_full = (
+                smooth_curve(tr, TENSION_SMOOTH_SECONDS)
+                if self.tension
+                else torch.zeros_like(breath_full)
+            )
+            pos = (
+                (torch.arange(length, dtype=torch.float64) + cp_l + local_audio_offset_frames)
+                * hop
+                * FEATURE_RATE
+                / self.sample_rate
+            ).clamp(max=feat_len - 1)
+            left_i = pos.floor().long()
+            right_i = (left_i + 1).clamp(max=feat_len - 1)
+            w = (pos - left_i).float()
+
+            def _sample_curve(curve_1d):
+                return curve_1d[0, left_i] * (1.0 - w) + curve_1d[0, right_i] * w
+
+            return FlowItem(
+                mel=mel, content=content_mel, f0=f0,
+                energy=_sample_curve(energy_full),
+                breathiness=_sample_curve(breath_full),
+                tension=_sample_curve(strain_full),
+                key_shift=key_shift, speed=hop / self.hop, speaker=sid,
+            )
+
+        energy = self._energy(audio_c, cc_frames, hop)[0, cp_l : cp_l + length]
+        breathiness, strain = self._breathiness_and_tension(audio_c, f0_c, cc_frames, hop)
+        return FlowItem(
+            mel=mel, content=content_mel, f0=f0,
+            energy=energy,
+            breathiness=breathiness[0, cp_l : cp_l + length],
+            tension=strain[0, cp_l : cp_l + length],
+            key_shift=key_shift, speed=hop / self.hop, speaker=sid,
         )
 
     def features(self, audio, source_f0, content, sid, key_shift=0.0, hop=None):
@@ -495,11 +667,14 @@ class RectifiedDataset(Dataset):
             with torch.no_grad():
                 mel = self.mel(audio.unsqueeze(0), key_shift, hop)[0, :, :frames]
             mel = self._with_contrast(mel, audio, own_f0, hop, 2.0 ** (key_shift / 12.0))
+        breathiness, strain = self._breathiness_and_tension(
+            audio.unsqueeze(0), source_f0.unsqueeze(0), frames, hop
+        )
         return FlowItem(
             mel=mel, content=content, f0=f0,
             energy=self._energy(audio.unsqueeze(0), frames, hop)[0],
-            breathiness=self._breathiness(audio.unsqueeze(0), source_f0.unsqueeze(0), frames, hop)[0],
-            tension=self._tension(audio.unsqueeze(0), source_f0.unsqueeze(0), frames, hop)[0],
+            breathiness=breathiness[0],
+            tension=strain[0],
             key_shift=key_shift, speed=hop / self.hop, speaker=sid,
         )
 
@@ -513,8 +688,9 @@ class RectifiedDataset(Dataset):
             frames = min(frames, max_frames)
         audio = audio[: frames * self.hop]
         content = to_mel_rate(content, frames, self.sample_rate, self.hop)
-        breathiness = self._breathiness(audio.unsqueeze(0), f0.unsqueeze(0), frames, self.hop)
-        strain = self._tension(audio.unsqueeze(0), f0.unsqueeze(0), frames, self.hop)
+        breathiness, strain = self._breathiness_and_tension(
+            audio.unsqueeze(0), f0.unsqueeze(0), frames, self.hop
+        )
         f0 = f0_to_mel_rate(f0, frames, self.sample_rate, self.hop)
         with torch.no_grad():
             mel = self.mel(audio.unsqueeze(0))[:, :, :frames]
@@ -545,7 +721,7 @@ class RectifiedDataset(Dataset):
         if not os.path.isfile(audio_path):
             warning("logs/reference has no ref_audio.wav; previewing a dataset clip instead.", tag="[REFERENCE]")
             return None
-        features = np.load(feats_path)
+        features = load_feature_npy(feats_path)
         if features.ndim != 2 or features.shape[1] != self.content_channels:
             warning(
                 f"logs/reference/ref_feats.npy is {'x'.join(map(str, features.shape))} but this "
@@ -589,7 +765,7 @@ class RectifiedDataset(Dataset):
             return None
         f0 = torch.from_numpy(np.load(f0_path, allow_pickle=False).astype(np.float32))
         content = upsample_content(
-            torch.from_numpy(np.load(content_path, allow_pickle=False).astype(np.float32)),
+            torch.from_numpy(load_feature_npy(content_path)),
             self.data["content_interpolation"],
             factor=self.content_upsample,
         )
@@ -751,15 +927,17 @@ def describe_flow(path: str, submodel: str | None = None) -> dict:
         info = bundle_model_info(path, name) if name else {}
         count, reference = info.get("speakers_id"), info.get("vocoder") or ""
         embedder = info.get("embedder_model") or ""
+        is_multi_reg = bool((info.get("voice_profile") or {}).get("register_bank"))
     else:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         names, name = [], ""
         count, reference = checkpoint.get("speaker_count"), checkpoint.get("vocoder") or ""
         embedder = checkpoint.get("embedder_model") or ""
+        is_multi_reg = bool((checkpoint.get("voice_profile") or {}).get("register_bank"))
     return {
         "submodels": names,
         "submodel": name,
-        "speakers": list(range(int(count or 1))),
+        "speakers": [0] if is_multi_reg else list(range(int(count or 1))),
         "vocoder": resolve_vocoder(reference),
         "embedder": embedder,
     }

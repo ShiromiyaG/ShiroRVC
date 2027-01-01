@@ -54,8 +54,10 @@ def build_kmeans_cluster(model_name: str, n_clusters: int = 10000) -> str:
         softs = sorted(os.path.join(spk_dir, f) for f in os.listdir(spk_dir) if f.endswith(".wav.soft.pt"))
         if not softs:
             raise FileNotFoundError(f"No .wav.soft.pt files for speaker '{spk_name}' in {spk_dir}.")
+        from rvc.lib.feature_io import load_soft_tensor
+
         feats = np.concatenate(
-            [torch.load(p, map_location="cpu", weights_only=False)[0].transpose(-1, -2).numpy() for p in softs],
+            [load_soft_tensor(p)[0].transpose(-1, -2).numpy() for p in softs],
             axis=0,
         ).astype(np.float32)
         k = min(int(n_clusters), max(1, feats.shape[0]))

@@ -7,7 +7,7 @@ from rvc.lib.terminal import progress_handle, progress_task
 
 RESOURCE_BASE = "https://huggingface.co/shiromiya/ShiroRVC-Resources/resolve/main"
 FIREREDVAD_BASE = "https://huggingface.co/FireRedTeam/FireRedVAD/resolve/main/VAD"
-HSPE_BASE = "https://huggingface.co/IAHispano/HSPE/resolve/main"
+HSPE_BASE = "https://huggingface.co/IAHispano/HSPE/resolve/main/v1.1.0"
 url_base = RESOURCE_BASE
 
 pretraineds_hifigan_list = [

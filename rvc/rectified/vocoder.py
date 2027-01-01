@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from rvc.lib.paths import LOGS_DIR, ROOT
-from rvc.rectified import nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_vae, openvpi, sifigan, wavehax
+from rvc.rectified import nagi, nagi2, nagi_rf, nagi_stft, nagi_stft_v2, nagi_stft_vae, openvpi, sifigan, wavehax
 from rvc.rectified.chouwagan import ARCHITECTURE, SOURCE_F0_FLOOR, ChouwaGAN, known_contrast
 from rvc.rectified.common import load_run_config
 from rvc.rectified.mel import denormalize_mel
@@ -25,6 +25,7 @@ GENERATORS = {ARCHITECTURE: ChouwaGAN, sifigan.ARCHITECTURE: sifigan.SiFiGAN, wa
               nagi.ARCHITECTURE: nagi.Nagi,
               nagi2.ARCHITECTURE: nagi2.Nagi2,
               nagi_stft.ARCHITECTURE: nagi_stft.NagiSTFT,
+              nagi_stft_v2.ARCHITECTURE: nagi_stft_v2.NagiSTFTv2,
               nagi_stft_vae.ARCHITECTURE: nagi_stft_vae.NagiSTFTVAE,
               nagi_rf.ARCHITECTURE: nagi_rf.NagiRF}
 #: Exports rendered but not trained here, OpenVPI's NSF-HiFiGANs, by ``architecture``.
@@ -279,7 +280,7 @@ def vocoder_data_for(checkpoint: dict, data: dict) -> dict:
             base["hop_length"] = int(data["hop_length"])
         return base
     if (
-        arch == "nagi_stft"
+        arch in ("nagi_stft", "nagi_stft_v2")
         and vocoder_model.get("ref_sample_rate")
         and int(vocoder_model["ref_sample_rate"]) >= int(data["sample_rate"])
         and int(vocoder_model.get("num_mels", vocoder_data["n_mels"])) == int(data["n_mels"])
@@ -339,7 +340,7 @@ def load_vocoder(path: str, data: dict, diffuse: bool = True):
         generator.load_state_dict(checkpoint["model"])
         return LatentVocoder(generator).eval(), adapted_data
     if (
-        architecture == "nagi_stft"
+        architecture in ("nagi_stft", "nagi_stft_v2")
         and vocoder_model.get("ref_sample_rate")
         and int(vocoder_model["ref_sample_rate"]) >= int(data["sample_rate"])
         and int(vocoder_model.get("num_mels", vocoder_data["n_mels"])) == int(data["n_mels"])

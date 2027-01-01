@@ -49,7 +49,8 @@ SECTION = {
 
 def anonymous_speakers(state: dict) -> tuple[dict, list[str]]:
     """``state`` with every speaker-indexed table cut to the trained speakers'
-    mean and the null row. Returns ``(new_state, anonymized_table_names)``."""
+    mean and the null row (matching ``resize_speakers``). Returns
+    ``(new_state, anonymized_table_names)``."""
     state = dict(state)
     touched = []
     for key in SPEAKER_TABLES:
@@ -58,15 +59,22 @@ def anonymous_speakers(state: dict) -> tuple[dict, list[str]]:
         table = state[key].float()
         if table.shape[0] <= 1:
             continue
-        state[key] = torch.cat((table[:-1].mean(0, keepdim=True), table[-1:]), dim=0)
+        trained, null = table[:-1], table[-1:]
+        mean_row = trained.mean(0, keepdim=True)
+        state[key] = torch.cat((mean_row, null), dim=0)
         touched.append(key)
     return state, touched
 
 
 def _detect_flow_version(model_cfg: dict, state: dict) -> str:
     declared = str(model_cfg.get("version") or "").lower()
-    if declared in ("v1", "v2", "v3"):
+    if declared in ("v1", "v2", "v3", "v4"):
         return declared
+    if any(
+        k.startswith(("backbone.down_proj.", "backbone.shared_adaln.", "backbone.voice_adaln.", "backbone.repa_proj."))
+        for k in state
+    ):
+        return "v4"
     if any(
         k.startswith(("phonation_predictor.", "f0_refiner.", "duration_predictor.", "backbone.ref_encoder."))
         for k in state
