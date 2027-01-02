@@ -371,7 +371,8 @@ def run_preprocess_script(
     normalization_mode: str = "pre_peak_rvc",
     loading_resampling: str = "ffmpeg",
     dataset_format: str = "WAV",
-    rms_norm_db: float = -16.0
+    rms_norm_db: float = -16.0,
+    shard_audios: bool = False,
 ):
     preprocess_script_path = os.path.join(ROOT, "rvc", "train", "preprocess", "preprocess.py")
     command = [
@@ -394,6 +395,7 @@ def run_preprocess_script(
                 loading_resampling,
                 dataset_format,
                 rms_norm_db,
+                shard_audios,
             ],
         ),
     ]
@@ -412,6 +414,7 @@ def run_extract_script(
     embedder_model: str,
     include_mutes: int = 5,
     feature_precision: str = "fp32",
+    shard_features: bool = False,
 ):
     if vocoder_arch != RECTIFIED_EXTRACTION:
         vocoder_arch = normalize_vocoder(vocoder_arch)
@@ -438,6 +441,7 @@ def run_extract_script(
                 embedder_model,
                 include_mutes,
                 feature_precision,
+                shard_features,
             ],
         ),
     ]

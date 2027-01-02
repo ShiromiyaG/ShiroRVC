@@ -34,7 +34,16 @@ from rvc.lib.terminal import (
 install_rich_print()
 configure_logging(tag="[PREPROCESS]")
 
-from rvc.lib.audio_io import load_audio, load_audio_ffmpeg
+from rvc.lib.audio_io import (
+    AudioShardWriter,
+    clear_audio_shard_cache,
+    consolidate_audio_shards,
+    encode_audio_bytes,
+    list_audio_files,
+    load_audio,
+    load_audio_ffmpeg,
+    read_audio_sf,
+)
 from rvc.train.preprocess.slicer import Slicer
 from rvc.train.preprocess.loudness import (
     apply_gain_with_ceiling,
@@ -125,7 +134,19 @@ class PreProcess:
         self.gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
         os.makedirs(self.gt_wavs_dir, exist_ok=True)
         self._slice_buffer = None
+        self._encoded_buffer = None
         self.last_norm_stats = (None, None)
+
+    def _emit_slice(self, name: str, segment: np.ndarray, dataset_format: str):
+        if self._encoded_buffer is not None:
+            ext, payload = encode_audio_bytes(
+                segment, self.sr, dataset_format, FLAC_COMPRESSION_LEVEL
+            )
+            self._encoded_buffer.append(
+                (name, ext, payload, int(len(segment)), int(self.sr))
+            )
+        else:
+            save_audio(self.gt_wavs_dir, name, self.sr, dataset_format, segment)
 
 
     def high_pass(self, audio: np.ndarray) -> np.ndarray:
@@ -184,7 +205,7 @@ class PreProcess:
             self._slice_buffer.append((idx1, segment))
             return
         name = f"{sid}_{idx0}_{idx1}"
-        save_audio(self.gt_wavs_dir, name, self.sr, dataset_format, segment)
+        self._emit_slice(name, segment, dataset_format)
 
 
     def simple_cut(
@@ -309,11 +330,14 @@ class PreProcess:
         dataset_format: str,
         normalization_mode: str = "none",
         rms_norm_db: float = -16.0,
+        shard_audios: bool = False,
     ):
         audio_length = 0.0
         self.last_norm_stats = (None, None)
         self.last_skipped = False
+        self.last_encoded_slices = []
         inline_recording_norm = normalization_mode in ("pre_loudness", "pre_peak_rvc")
+        self._encoded_buffer = self.last_encoded_slices if shard_audios else None
         try:
             try:
                 if os.path.getsize(path) == 0:
@@ -377,18 +401,17 @@ class PreProcess:
                     )
                     self.last_norm_stats = (overshoot, shortfall)
                 for idx1, seg in zip(idx1s, normed):
-                    save_audio(
-                        self.gt_wavs_dir,
+                    self._emit_slice(
                         f"{sid}_{idx0}_{idx1}",
-                        self.sr,
-                        dataset_format,
                         seg.astype(np.float32, copy=False),
+                        dataset_format,
                     )
         except Exception as e:
             logger.error(f"Error processing {path}: {e}")
             raise e
         finally:
             self._slice_buffer = None
+            self._encoded_buffer = None
         return audio_length
 
 
@@ -429,6 +452,7 @@ def _process_audio_worker(args):
         *extra,
     ) = args
     rms_norm_db = extra[0] if extra else -16.0
+    shard_audios = bool(extra[1]) if len(extra) >= 2 else False
     pp = _get_worker_preprocess(sr, exp_dir)
     audio_length = pp.process_audio(
         path,
@@ -444,15 +468,22 @@ def _process_audio_worker(args):
         dataset_format,
         normalization_mode,
         rms_norm_db=rms_norm_db,
+        shard_audios=shard_audios,
     )
     if extra:
         overshoot, shortfall = pp.last_norm_stats
-        return audio_length, overshoot, shortfall, pp.last_skipped
+        return (
+            audio_length,
+            overshoot,
+            shortfall,
+            pp.last_skipped,
+            pp.last_encoded_slices if shard_audios else None,
+        )
     return audio_length
 
 def _dry_run_check_file(args):
     file_name, gt_wavs_dir, target_rms, headroom, silence_thresh, eps, rms_norm_db = args
-    audio, _ = sf.read(os.path.join(gt_wavs_dir, file_name))
+    audio, _ = read_audio_sf(os.path.join(gt_wavs_dir, file_name))
     mask = np.abs(audio) > silence_thresh
     if np.any(mask):
         rms = np.sqrt(np.mean(audio[mask] ** 2) + eps)
@@ -742,7 +773,7 @@ def _apply_source_peak_rvc_worker(args):
 def _dry_run_loudness_file(args):
     file_name, gt_wavs_dir, target_lufs, ceiling_db = args
     try:
-        audio, sr = sf.read(os.path.join(gt_wavs_dir, file_name))
+        audio, sr = read_audio_sf(os.path.join(gt_wavs_dir, file_name))
     except Exception:
         return None
     measured = integrated_lufs(audio, sr)
@@ -878,12 +909,19 @@ def _stage1_pool(workers, use_threads):
 def _process_and_save_worker(args):
     file_name, gt_wavs_dir, mode, rms_norm_db, *extra = args
     out_format = extra[0] if extra else None
+    shard_audios = bool(extra[1]) if len(extra) >= 2 else False
     try:
         stem, ext = os.path.splitext(file_name)
 
-        gt_audio, gt_sr = sf.read(os.path.join(gt_wavs_dir, file_name))
+        gt_audio, gt_sr = read_audio_sf(os.path.join(gt_wavs_dir, file_name))
         gt_result, gt_s = _apply_post_norm(gt_audio, gt_sr, mode, rms_norm_db)
-        save_audio(gt_wavs_dir, stem, gt_sr, out_format or ext.lstrip("."), gt_result)
+        fmt = out_format or ext.lstrip(".")
+        if shard_audios:
+            out_ext, payload = encode_audio_bytes(
+                gt_result, gt_sr, fmt, FLAC_COMPRESSION_LEVEL
+            )
+            return gt_s, (stem, out_ext, payload, int(len(gt_result)), int(gt_sr))
+        save_audio(gt_wavs_dir, stem, gt_sr, fmt, gt_result)
     except Exception as e:
         logger.error(f"Error normalizing {file_name} ({mode}): {e}")
         raise e
@@ -1214,7 +1252,8 @@ def preprocess_training_set(
     normalization_mode: str,
     loading_resampling: str,
     dataset_format: str,
-    rms_norm_db: float = -16.0
+    rms_norm_db: float = -16.0,
+    shard_audios: bool = False,
 ):
     start_time = time.time()
 
@@ -1241,6 +1280,7 @@ def preprocess_training_set(
     logger.info(f"Normalization mode: {normalization_mode}")
     logger.info(f"Preprocessing start: {datetime.now().strftime('%Y-%m-%d, %H:%M:%S')}")
 
+    clear_audio_shard_cache()
     cleanup_dirs(exp_dir)
 
     #: Modes whose gain is solved once per source recording.  They normalize
@@ -1294,6 +1334,7 @@ def preprocess_training_set(
                     dataset_format,
                     normalization_mode,
                     rms_norm_db,
+                    shard_audios,
                 )
 
     chunksize = (
@@ -1301,23 +1342,33 @@ def preprocess_training_set(
         if total_files is not None
         else 8
     )
-    with _stage1_pool(stage1_workers, use_threads) as pool, progress_task(
-        total_files, "Slicing & resampling"
-    ) as (progress, task_id):
-        for audio_length, overshoot, shortfall, was_skipped in pool.imap_unordered(
-            _process_audio_worker, _iter_stage1_tasks(), chunksize=chunksize
-        ):
-            if was_skipped:
-                skipped_files += 1
-            else:
-                processed_files += 1
-            if audio_length:
-                total_audio_length += audio_length
-            if overshoot is not None:
-                stage1_overshoots.append(overshoot)
-            if shortfall is not None:
-                stage1_shortfalls.append(shortfall)
-            progress.advance(task_id)
+    gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
+    shard_writer = AudioShardWriter(gt_wavs_dir, worker_id=0) if shard_audios else None
+    try:
+        with _stage1_pool(stage1_workers, use_threads) as pool, progress_task(
+            total_files, "Slicing & resampling"
+        ) as (progress, task_id):
+            for audio_length, overshoot, shortfall, was_skipped, encoded_slices in pool.imap_unordered(
+                _process_audio_worker, _iter_stage1_tasks(), chunksize=chunksize
+            ):
+                if was_skipped:
+                    skipped_files += 1
+                else:
+                    processed_files += 1
+                if audio_length:
+                    total_audio_length += audio_length
+                if overshoot is not None:
+                    stage1_overshoots.append(overshoot)
+                if shortfall is not None:
+                    stage1_shortfalls.append(shortfall)
+                if shard_writer is not None and encoded_slices:
+                    for name, ext, payload, frames, slice_sr in encoded_slices:
+                        shard_writer.write_bytes(name, ext, payload, frames, slice_sr)
+                progress.advance(task_id)
+    finally:
+        if shard_writer is not None:
+            shard_writer.close()
+            consolidate_audio_shards(gt_wavs_dir)
 
     if skipped_files:
         logger.warning(f"Skipped {skipped_files} empty/unreadable audio file(s) during Stage 1.")
@@ -1352,7 +1403,7 @@ def preprocess_training_set(
 
         if normalization_mode not in RECORDING_SCOPE_MODES:
             gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
-            audio_files = sorted(f for f in os.listdir(gt_wavs_dir) if f.endswith((".wav", ".flac")))
+            audio_files = sorted(list_audio_files(gt_wavs_dir).values())
 
             logger.info("Stage 2: Normalization")
 
@@ -1384,15 +1435,35 @@ def preprocess_training_set(
                     rms_norm_db = worst_safe
 
             logger.info(f"Post Normalization: {POST_NORM_MODES[normalization_mode]}. Initiating...")
-            arg_list = [(f, gt_wavs_dir, normalization_mode, rms_norm_db, dataset_format) for f in audio_files]
+            arg_list = [
+                (f, gt_wavs_dir, normalization_mode, rms_norm_db, dataset_format, shard_audios)
+                for f in audio_files
+            ]
 
-            with worker_pool(pool_size(num_processes, len(audio_files))) as pool:
-                with progress_task(
-                    len(audio_files),
-                    POST_NORM_MODES[normalization_mode],
-                ) as (progress, task_id):
-                    for _ in pool.imap_unordered(_process_and_save_worker, arg_list):
-                        progress.advance(task_id)
+            staging_dir = os.path.join(exp_dir, "sliced_audios_norm_tmp") if shard_audios else None
+            if staging_dir:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                os.makedirs(staging_dir, exist_ok=True)
+            stage2_writer = AudioShardWriter(staging_dir, worker_id=0) if staging_dir else None
+            try:
+                with worker_pool(pool_size(num_processes, len(audio_files))) as pool:
+                    with progress_task(
+                        len(audio_files),
+                        POST_NORM_MODES[normalization_mode],
+                    ) as (progress, task_id):
+                        for result in pool.imap_unordered(_process_and_save_worker, arg_list):
+                            if stage2_writer is not None and isinstance(result, tuple):
+                                _, encoded = result
+                                stage2_writer.write_bytes(*encoded)
+                            progress.advance(task_id)
+            finally:
+                if stage2_writer is not None:
+                    stage2_writer.close()
+            if staging_dir:
+                consolidate_audio_shards(staging_dir)
+                clear_audio_shard_cache()
+                shutil.rmtree(gt_wavs_dir, ignore_errors=True)
+                os.replace(staging_dir, gt_wavs_dir)
 
     save_dataset_duration(os.path.join(exp_dir, "model_info.json"), total_audio_length, normalization_mode, rms_norm_db)
 
@@ -1428,6 +1499,7 @@ if __name__ == "__main__":
     loading_resampling = str(sys.argv[12])
     dataset_format = str(sys.argv[13])
     rms_norm_db = float(sys.argv[14]) if len(sys.argv) >= 15 else -18.0
+    shard_audios = bool(strtobool(sys.argv[15])) if len(sys.argv) >= 16 else False
 
     preprocess_training_set(
         input_root,
@@ -1444,4 +1516,5 @@ if __name__ == "__main__":
         loading_resampling,
         dataset_format,
         rms_norm_db,
+        shard_audios,
     )

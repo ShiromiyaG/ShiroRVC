@@ -142,12 +142,14 @@ def plot_spectrogram_to_numpy(spectrogram):
 
 def load_wav_to_torch(full_path):
     """
-    Load a WAV file into a PyTorch tensor.
+    Load a WAV/FLAC (loose or sharded) audio clip into a PyTorch tensor.
 
     Args:
-        full_path (str): The path to the WAV file.
+        full_path (str): The path to the audio file.
     """
-    data, sample_rate = sf.read(full_path, dtype="float32")
+    from rvc.lib.audio_io import read_audio_sf
+
+    data, sample_rate = read_audio_sf(full_path, dtype="float32")
     return torch.FloatTensor(data), sample_rate
 
 

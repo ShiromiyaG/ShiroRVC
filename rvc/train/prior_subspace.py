@@ -57,12 +57,14 @@ def pick_clips(filelist: str, count: int = 24, seed: int = 0) -> list[list[str]]
     """Mostly-voiced clips of at least 3 s, sampled from a training filelist."""
     with open(filelist, encoding="utf-8") as handle:
         lines = handle.read().splitlines()
+    from rvc.lib.feature_io import load_f0_npy
+
     random.Random(seed).shuffle(lines)
     clips = []
     for line in lines:
         parts = line.split("|")
         try:
-            pitchf = np.load(parts[3])
+            pitchf = load_f0_npy(parts[3])
         except (IndexError, OSError, ValueError):
             continue
         if len(pitchf) >= 300 and (pitchf > 0).mean() > 0.6:
@@ -143,11 +145,11 @@ def valley_gradients(net_g, batch: list[list[str]], sr: int, hop: int, max_frame
     """
     device = net_g.emb_g.weight.device
     loaded = []
-    from rvc.lib.feature_io import load_coarse_f0, load_feature_npy
+    from rvc.lib.feature_io import load_coarse_f0, load_f0_npy, load_feature_npy
 
     for parts in batch:
         phone_np = load_feature_npy(parts[1])
-        pitchf = np.load(parts[3], allow_pickle=False)
+        pitchf = load_f0_npy(parts[3])
         pitch = load_coarse_f0(parts[2], parts[3], pitchf)
         factor = 1 if abs(len(phone_np) - len(pitch)) < abs(len(phone_np) * 2 - len(pitch)) else 2
         phone = upsample_content(

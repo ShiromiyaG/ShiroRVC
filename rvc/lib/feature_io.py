@@ -34,6 +34,8 @@ _DTYPE_LIST = (np.dtype("float32"), np.dtype("float16"), np.dtype("int8"))
 _DTYPE_TO_ID = {"float32": 0, "float16": 1, "int8": 2}
 _SHARD_BIN_RE = re.compile(r"^shard_w(\d+)_(\d+)\.bin$")
 _WORKER_INDEX_RE = re.compile(r"^index_w(\d+)\.jsonl$")
+_OPEN_FEATURE_READERS: list["ExtractedShardReader"] = []
+_OPEN_F0_READERS: list["F0ShardReader"] = []
 #: Safety multiplier applied to calibrated per-channel max values so unseen
 #: clips rarely saturate +-127.
 INT8_HEADROOM = 1.15
@@ -79,7 +81,14 @@ def _load_scale_from_dir(feature_dir: str) -> np.ndarray | None:
 
 def clear_scale_cache() -> None:
     _load_scale_from_dir.cache_clear()
+    for reader in _OPEN_FEATURE_READERS:
+        reader.close()
+    _OPEN_FEATURE_READERS.clear()
     _get_shard_reader.cache_clear()
+    for reader in _OPEN_F0_READERS:
+        reader.close()
+    _OPEN_F0_READERS.clear()
+    _get_f0_shard_reader.cache_clear()
 
 
 def find_scale_for_feature(feature_path: str) -> np.ndarray | None:
@@ -235,10 +244,14 @@ class ExtractedShardWriter:
         self._bin_fh = open(path, "wb", buffering=8 * 1024 * 1024)
         self._pos = 0
 
-    def write(self, stem: str, array: np.ndarray) -> None:
-        out = _prepare_feature_array(array, self.precision, self.scale)
+    def write_raw(self, stem: str, array: np.ndarray) -> None:
+        """Write an already-typed ``[T, C]`` array (``float32``/``float16``/``int8``)
+        verbatim without re-quantizing or casting."""
+        out = np.ascontiguousarray(array)
         if out.ndim != 2:
             raise ValueError(f"Expected 2D [T, C] feature array for {stem}, got {out.shape}")
+        if str(out.dtype) not in _DTYPE_TO_ID:
+            out = np.ascontiguousarray(out, dtype=np.float32)
         raw = memoryview(out).cast("B")
         nbytes = len(raw)
         if self._bin_fh is None or (self._pos > 0 and self._pos + nbytes > self.shard_bytes):
@@ -262,6 +275,10 @@ class ExtractedShardWriter:
         )
         if len(self._pending_lines) >= self.flush_every:
             self.flush()
+
+    def write(self, stem: str, array: np.ndarray) -> None:
+        out = _prepare_feature_array(array, self.precision, self.scale)
+        self.write_raw(stem, out)
 
     def flush(self) -> None:
         if self._bin_fh is not None:
@@ -316,6 +333,15 @@ class ExtractedShardReader:
 
         # Overlay any unconsolidated worker logs (e.g. after an interrupted run).
         self._overlay = _read_worker_jsonl_entries(self.feature_dir)
+        _OPEN_FEATURE_READERS.append(self)
+
+    def close(self) -> None:
+        for mm in self._mmaps.values():
+            try:
+                mm._mmap.close()
+            except Exception:
+                pass
+        self._mmaps.clear()
 
     @property
     def has_entries(self) -> bool:
@@ -479,8 +505,15 @@ def consolidate_feature_shards(feature_dir: str) -> int:
             os.remove(wf)
         except OSError:
             pass
-    _get_shard_reader.cache_clear()
+    clear_scale_cache()
     return n
+
+
+def feature_exists(path: str) -> bool:
+    if os.path.isfile(path):
+        return True
+    reader = _get_shard_reader(os.path.dirname(path))
+    return reader is not None and reader.shape_and_dtype(_stem_from_feature_path(path)) is not None
 
 
 def list_feature_stems(feature_dir: str) -> set[str]:
@@ -628,5 +661,429 @@ def load_coarse_f0(
             return loaded
         return coarse_f0(loaded)
     if pitchf is None:
-        pitchf = np.load(pitchf_path, allow_pickle=False)
+        pitchf = load_f0_npy(pitchf_path)
     return coarse_f0(pitchf)
+
+
+# ---------------------------------------------------------------------------
+# Direct sequential binary shard store for ``f0_voiced/``
+#
+# Stores 1D ``float32`` pitch curves in sequential ~1 GiB shard files alongside
+# ``shard_index.npz`` and ``shard_meta.json``. Transparent to ``filelist.txt``,
+# ``RectifiedDataset``, ``OnlineFlowDataset``, and classic RVC training.
+# ---------------------------------------------------------------------------
+
+def _clip_stem_from_f0_name(name: str) -> str:
+    base = os.path.basename(name)
+    if base.endswith(".npy"):
+        base = base[:-4]
+    return os.path.splitext(base)[0]
+
+
+def _read_f0_worker_jsonl(
+    f0_dir: str,
+) -> dict[str, tuple[str, int, int, int, str]]:
+    """Read any unconsolidated append-only ``index_w*.jsonl`` entries in ``f0_voiced/``."""
+    entries: dict[str, tuple[str, int, int, int, str]] = {}
+    if not os.path.isdir(f0_dir):
+        return entries
+    for name in sorted(os.listdir(f0_dir)):
+        if not _WORKER_INDEX_RE.match(name):
+            continue
+        p = os.path.join(f0_dir, name)
+        try:
+            with open(p, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.endswith("\n"):
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    stem = rec.get("stem")
+                    shard = rec.get("shard")
+                    if not stem or not shard:
+                        continue
+                    dtype_id = _DTYPE_TO_ID.get(str(rec.get("dtype", "float32")), 0)
+                    filename = str(rec.get("filename") or f"{stem}.wav.npy")
+                    entries[str(stem)] = (
+                        str(shard),
+                        int(rec["offset"]),
+                        int(rec["frames"]),
+                        dtype_id,
+                        filename,
+                    )
+        except OSError:
+            continue
+    return entries
+
+
+class F0ShardWriter:
+    """Append-only sequential shard writer for 1D ``f0_voiced/`` pitch curves."""
+
+    def __init__(
+        self,
+        f0_dir: str,
+        worker_id: int = 0,
+        shard_bytes: int = DEFAULT_FEATURE_SHARD_BYTES,
+        flush_every: int = 256,
+    ):
+        self.f0_dir = os.path.abspath(f0_dir)
+        os.makedirs(self.f0_dir, exist_ok=True)
+        self.worker_id = int(worker_id)
+        self.shard_bytes = int(shard_bytes)
+        self.flush_every = max(1, int(flush_every))
+
+        next_seq = 0
+        for name in os.listdir(self.f0_dir):
+            m = _SHARD_BIN_RE.match(name)
+            if m and int(m.group(1)) == self.worker_id:
+                next_seq = max(next_seq, int(m.group(2)) + 1)
+        self._seq = next_seq
+        self._shard_name = ""
+        self._bin_fh = None
+        self._pos = 0
+        self._pending_lines: list[str] = []
+        self._idx_path = os.path.join(self.f0_dir, f"index_w{self.worker_id}.jsonl")
+        if os.path.isfile(self._idx_path) and os.path.getsize(self._idx_path) > 0:
+            with open(self._idx_path, "rb+") as fix_fh:
+                fix_fh.seek(-1, os.SEEK_END)
+                if fix_fh.read(1) != b"\n":
+                    data = open(self._idx_path, "rb").read()
+                    last_nl = data.rfind(b"\n")
+                    fix_fh.truncate(last_nl + 1 if last_nl >= 0 else 0)
+        self._idx_fh = open(self._idx_path, "a", encoding="utf-8", buffering=256 * 1024)
+
+    def _open_next_shard(self) -> None:
+        if self._bin_fh is not None:
+            self._bin_fh.flush()
+            self._bin_fh.close()
+        self._shard_name = f"shard_w{self.worker_id}_{self._seq:04d}.bin"
+        self._seq += 1
+        path = os.path.join(self.f0_dir, self._shard_name)
+        self._bin_fh = open(path, "wb", buffering=4 * 1024 * 1024)
+        self._pos = 0
+
+    def write(self, filename: str, array: np.ndarray) -> None:
+        out = np.ascontiguousarray(array, dtype=np.float32).reshape(-1)
+        raw = memoryview(out).cast("B")
+        nbytes = len(raw)
+        if self._bin_fh is None or (self._pos > 0 and self._pos + nbytes > self.shard_bytes):
+            self._open_next_shard()
+        offset = self._pos
+        self._bin_fh.write(raw)
+        self._pos += nbytes
+        fname = os.path.basename(filename)
+        stem = _clip_stem_from_f0_name(fname)
+        self._pending_lines.append(
+            json.dumps(
+                {
+                    "stem": stem,
+                    "filename": fname,
+                    "shard": self._shard_name,
+                    "offset": offset,
+                    "frames": int(out.shape[0]),
+                    "dtype": str(out.dtype),
+                },
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        if len(self._pending_lines) >= self.flush_every:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._bin_fh is not None:
+            self._bin_fh.flush()
+        if self._pending_lines:
+            self._idx_fh.writelines(self._pending_lines)
+            self._pending_lines.clear()
+        self._idx_fh.flush()
+
+    def close(self) -> None:
+        try:
+            self.flush()
+        finally:
+            if self._bin_fh is not None:
+                self._bin_fh.close()
+                self._bin_fh = None
+            if self._idx_fh is not None:
+                self._idx_fh.close()
+                self._idx_fh = None
+
+    def __enter__(self) -> "F0ShardWriter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+class F0ShardReader:
+    """Read-only zero-copy memmap reader over ``f0_voiced/shard_w*.bin``."""
+
+    def __init__(self, f0_dir: str):
+        self.f0_dir = os.path.abspath(f0_dir)
+        self._shards: list[str] = []
+        self._stems = np.empty(0, dtype="S1")
+        self._filenames = np.empty(0, dtype="S1")
+        self._shard_id = np.empty(0, dtype=np.int32)
+        self._offset = np.empty(0, dtype=np.int64)
+        self._frames = np.empty(0, dtype=np.int32)
+        self._dtype_id = np.empty(0, dtype=np.uint8)
+        self._mmaps: dict[str, np.memmap] = {}
+
+        idx_path = os.path.join(self.f0_dir, SHARD_INDEX_FILENAME)
+        if os.path.isfile(idx_path):
+            with np.load(idx_path, allow_pickle=False) as data:
+                self._shards = [str(s) for s in data["shards"].tolist()]
+                self._stems = np.asarray(data["stems"])
+                self._filenames = np.asarray(data["filenames"])
+                self._shard_id = np.asarray(data["shard_id"], dtype=np.int32)
+                self._offset = np.asarray(data["offset"], dtype=np.int64)
+                self._frames = np.asarray(data["frames"], dtype=np.int32)
+                self._dtype_id = np.asarray(data["dtype_id"], dtype=np.uint8)
+
+        self._overlay = _read_f0_worker_jsonl(self.f0_dir)
+        _OPEN_F0_READERS.append(self)
+
+    def close(self) -> None:
+        for mm in self._mmaps.values():
+            try:
+                mm._mmap.close()
+            except Exception:
+                pass
+        self._mmaps.clear()
+
+    @property
+    def has_entries(self) -> bool:
+        return len(self._stems) > 0 or bool(self._overlay)
+
+    def _lookup(self, stem: str) -> tuple[str, int, int, int, str] | None:
+        hit = self._overlay.get(stem)
+        if hit is not None:
+            return hit
+        if len(self._stems) == 0:
+            return None
+        key = stem.encode("utf-8")
+        idx = int(np.searchsorted(self._stems, key))
+        if idx < len(self._stems) and self._stems[idx] == key:
+            return (
+                self._shards[int(self._shard_id[idx])],
+                int(self._offset[idx]),
+                int(self._frames[idx]),
+                int(self._dtype_id[idx]),
+                self._filenames[idx].decode("utf-8"),
+            )
+        return None
+
+    def _get_mmap(self, shard_name: str) -> np.memmap:
+        mm = self._mmaps.get(shard_name)
+        if mm is None:
+            path = os.path.join(self.f0_dir, shard_name)
+            mm = np.memmap(path, dtype=np.uint8, mode="r")
+            self._mmaps[shard_name] = mm
+        return mm
+
+    def shape_and_dtype(self, stem: str) -> tuple[tuple[int], np.dtype] | None:
+        meta = self._lookup(stem)
+        if meta is None:
+            return None
+        return (meta[2],), _DTYPE_LIST[meta[3]]
+
+    def open_view(self, stem: str) -> np.ndarray | None:
+        meta = self._lookup(stem)
+        if meta is None:
+            return None
+        shard_name, offset, frames, dtype_id, _ = meta
+        dt = _DTYPE_LIST[dtype_id]
+        nbytes = frames * dt.itemsize
+        mm = self._get_mmap(shard_name)
+        return mm[offset : offset + nbytes].view(dt).reshape(frames)
+
+    def files_by_stem(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for stem_b, fn_b in zip(self._stems.tolist(), self._filenames.tolist()):
+            out[stem_b.decode("utf-8")] = fn_b.decode("utf-8")
+        for stem, meta in self._overlay.items():
+            out[stem] = meta[4]
+        return out
+
+
+@lru_cache(maxsize=32)
+def _get_f0_shard_reader(f0_dir: str) -> F0ShardReader | None:
+    norm = os.path.abspath(f0_dir)
+    if not os.path.isdir(norm):
+        return None
+    has_idx = os.path.isfile(os.path.join(norm, SHARD_INDEX_FILENAME))
+    has_jsonl = any(_WORKER_INDEX_RE.match(n) for n in os.listdir(norm))
+    if not has_idx and not has_jsonl:
+        return None
+    reader = F0ShardReader(norm)
+    return reader if reader.has_entries else None
+
+
+def consolidate_f0_shards(f0_dir: str) -> int:
+    """Merge ``shard_index.npz`` and ``index_w*.jsonl`` logs in ``f0_voiced/``."""
+    norm = os.path.abspath(f0_dir)
+    if not os.path.isdir(norm):
+        return 0
+    worker_files = [
+        os.path.join(norm, n) for n in sorted(os.listdir(norm)) if _WORKER_INDEX_RE.match(n)
+    ]
+    idx_path = os.path.join(norm, SHARD_INDEX_FILENAME)
+    if not worker_files and not os.path.isfile(idx_path):
+        return 0
+
+    merged: dict[str, tuple[str, int, int, int, str]] = {}
+    if os.path.isfile(idx_path):
+        with np.load(idx_path, allow_pickle=False) as data:
+            shards = [str(s) for s in data["shards"].tolist()]
+            for stem_b, fn_b, sid, off, fr, dt in zip(
+                data["stems"].tolist(),
+                data["filenames"].tolist(),
+                data["shard_id"].tolist(),
+                data["offset"].tolist(),
+                data["frames"].tolist(),
+                data["dtype_id"].tolist(),
+            ):
+                merged[stem_b.decode("utf-8")] = (
+                    shards[sid],
+                    int(off),
+                    int(fr),
+                    int(dt),
+                    fn_b.decode("utf-8"),
+                )
+
+    merged.update(_read_f0_worker_jsonl(norm))
+    if not merged:
+        return 0
+
+    sorted_stems = sorted(merged.keys())
+    shard_to_id: dict[str, int] = {}
+    shard_list: list[str] = []
+    n = len(sorted_stems)
+    shard_id_arr = np.empty(n, dtype=np.int32)
+    offset_arr = np.empty(n, dtype=np.int64)
+    frames_arr = np.empty(n, dtype=np.int32)
+    dtype_id_arr = np.empty(n, dtype=np.uint8)
+    filenames_list: list[bytes] = []
+    speakers: set[int] = set()
+
+    for i, stem in enumerate(sorted_stems):
+        sh, off, fr, dt, fname = merged[stem]
+        sid = shard_to_id.get(sh)
+        if sid is None:
+            sid = len(shard_list)
+            shard_to_id[sh] = sid
+            shard_list.append(sh)
+        shard_id_arr[i] = sid
+        offset_arr[i] = off
+        frames_arr[i] = fr
+        dtype_id_arr[i] = dt
+        filenames_list.append(fname.encode("utf-8"))
+        head = stem.split("_", 1)[0]
+        if head.isdigit():
+            speakers.add(int(head))
+
+    tmp_idx = idx_path + ".tmp.npz"
+    np.savez(
+        tmp_idx,
+        stems=np.asarray([s.encode("utf-8") for s in sorted_stems]),
+        filenames=np.asarray(filenames_list),
+        shards=np.asarray(shard_list),
+        shard_id=shard_id_arr,
+        offset=offset_arr,
+        frames=frames_arr,
+        dtype_id=dtype_id_arr,
+    )
+    os.replace(tmp_idx, idx_path)
+
+    meta_path = os.path.join(norm, SHARD_META_FILENAME)
+    tmp_meta = meta_path + ".tmp"
+    with open(tmp_meta, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "version": 1,
+                "count": n,
+                "speakers": sorted(speakers),
+                "shards": shard_list,
+            },
+            handle,
+            indent=2,
+        )
+    os.replace(tmp_meta, meta_path)
+
+    for wf in worker_files:
+        try:
+            os.remove(wf)
+        except OSError:
+            pass
+    clear_scale_cache()
+    return n
+
+
+def list_f0_files(f0_dir: str) -> dict[str, str]:
+    """Return ``{clip_stem: filename}`` for every clip in ``f0_dir`` (both loose
+    ``.npy`` files and entries in sequential F0 shards)."""
+    result: dict[str, str] = {}
+    if not os.path.isdir(f0_dir):
+        return result
+    reader = _get_f0_shard_reader(f0_dir)
+    if reader is not None:
+        result.update(reader.files_by_stem())
+    with os.scandir(f0_dir) as it:
+        for entry in it:
+            if entry.is_file() and entry.name.endswith(".npy"):
+                result[_clip_stem_from_f0_name(entry.name)] = entry.name
+    return result
+
+
+def f0_exists(path: str) -> bool:
+    if os.path.isfile(path):
+        return True
+    reader = _get_f0_shard_reader(os.path.dirname(path))
+    return reader is not None and reader.shape_and_dtype(_clip_stem_from_f0_name(path)) is not None
+
+
+def f0_shape_and_dtype(path: str) -> tuple[tuple[int, ...], np.dtype]:
+    """Return ``(shape, dtype)`` of an ``f0_voiced`` ``.npy`` (loose or sharded)."""
+    if os.path.isfile(path):
+        with open(path, "rb") as handle:
+            version = np.lib.format.read_magic(handle)
+            if version == (1, 0):
+                shape, _, dtype = np.lib.format.read_array_header_1_0(handle)
+            elif version == (2, 0):
+                shape, _, dtype = np.lib.format.read_array_header_2_0(handle)
+            else:
+                shape, _, dtype = np.lib.format._read_array_header(handle, version)
+        return tuple(int(d) for d in shape), dtype
+    reader = _get_f0_shard_reader(os.path.dirname(path))
+    if reader is not None:
+        pair = reader.shape_and_dtype(_clip_stem_from_f0_name(path))
+        if pair is not None:
+            return pair
+    raise FileNotFoundError(path)
+
+
+def open_f0_mmap(path: str) -> np.ndarray:
+    """Return a zero-copy read-only 1D view of an ``f0_voiced`` curve."""
+    if os.path.isfile(path):
+        return np.load(path, mmap_mode="r", allow_pickle=False)
+    reader = _get_f0_shard_reader(os.path.dirname(path))
+    if reader is not None:
+        view = reader.open_view(_clip_stem_from_f0_name(path))
+        if view is not None:
+            return view
+    raise FileNotFoundError(path)
+
+
+def load_f0_npy(path: str) -> np.ndarray:
+    """Load an ``f0_voiced`` curve (loose ``.npy`` or sharded) as ``float32 [T]``."""
+    if os.path.isfile(path):
+        return np.load(path, allow_pickle=False).astype(np.float32, copy=False)
+    reader = _get_f0_shard_reader(os.path.dirname(path))
+    if reader is not None:
+        view = reader.open_view(_clip_stem_from_f0_name(path))
+        if view is not None:
+            return np.array(view, dtype=np.float32, copy=True)
+    raise FileNotFoundError(path)

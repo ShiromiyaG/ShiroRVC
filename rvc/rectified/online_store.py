@@ -32,12 +32,16 @@ from torch.utils.data import DataLoader, Dataset
 
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.algorithm.energy import frame_energy
+from rvc.lib.audio_io import audio_info, open_audio_sf, read_audio_raw_bytes, read_audio_sf
 from rvc.lib.catalog import embedder_upsample_factor
 from rvc.lib.feature_io import (
     dequantize_feature_array,
+    f0_shape_and_dtype,
     feature_shape_and_dtype,
     find_scale_for_feature,
+    load_f0_npy,
     load_feature_raw,
+    open_f0_mmap,
     open_feature_mmap,
     quantize_per_channel_int8,
 )
@@ -98,16 +102,16 @@ def online_folder(name: str, config: dict, entries, content_upsample: int | None
 
 def _clip_length_header(entry, sample_rate: int, hop: int, content_upsample: int) -> int:
     wav_path, content_path, _, f0_path, _ = entry
-    wav_info = sf.info(wav_path)
-    if wav_info.samplerate != sample_rate:
+    wav_frames, wav_sr = audio_info(wav_path)
+    if wav_sr != sample_rate:
         raise ValueError(
-            f"{wav_path} is {wav_info.samplerate} Hz; the rectified models train at "
+            f"{wav_path} is {wav_sr} Hz; the rectified models train at "
             f"{sample_rate} Hz. Preprocess the dataset at that rate."
         )
     content_shape, _ = feature_shape_and_dtype(content_path)
-    f0_shape, _ = _npy_shape_and_dtype(f0_path)
+    f0_shape, _ = f0_shape_and_dtype(f0_path)
     return int(min(
-        wav_info.frames // hop,
+        wav_frames // hop,
         mel_frames(f0_shape[0], sample_rate, hop),
         mel_frames(content_shape[0] * content_upsample, sample_rate, hop),
     ))
@@ -174,7 +178,7 @@ class _CurveSourceDataset(Dataset):
 
     def __getitem__(self, index):
         wav_path, content_path, _, f0_path, _ = self.entries[index]
-        data, sr = sf.read(wav_path, dtype="float32")
+        data, sr = read_audio_sf(wav_path, dtype="float32")
         if sr != self.sample_rate:
             raise ValueError(
                 f"{wav_path} is {sr} Hz; the rectified models train at {self.sample_rate} Hz."
@@ -182,7 +186,7 @@ class _CurveSourceDataset(Dataset):
         audio = torch.from_numpy(data)
         if audio.dim() == 2:
             audio = audio.mean(-1)
-        f0 = torch.from_numpy(np.load(f0_path, allow_pickle=False).astype(np.float32))
+        f0 = torch.from_numpy(load_f0_npy(f0_path))
         content_shape, _ = feature_shape_and_dtype(content_path)
         clip_frames = int(min(
             audio.shape[0] // self.hop,
@@ -458,8 +462,7 @@ def build_online_shards(
         with progress_task(n, "Packing shards") as (prog, task):
             for idx, entry in enumerate(entries):
                 wav_path, content_path, _, f0_path, sid = entry
-                with open(wav_path, "rb") as af:
-                    raw_audio = af.read()
+                raw_audio = read_audio_raw_bytes(wav_path)
                 wav_info = sf.info(io.BytesIO(raw_audio))
                 if wav_info.samplerate != sr:
                     raise ValueError(
@@ -485,7 +488,7 @@ def build_online_shards(
                         c_arr = c_arr.astype(np.dtype(content_dtype_str), copy=False)
                 c_arr = np.ascontiguousarray(c_arr)
 
-                f0_arr = np.ascontiguousarray(np.load(f0_path, allow_pickle=False).astype(np.float32))
+                f0_arr = np.ascontiguousarray(load_f0_npy(f0_path))
 
                 asid, aoff = w_audio.write(raw_audio)
                 csid, coff = w_content.write(c_arr.tobytes())
@@ -869,10 +872,10 @@ class OnlineFlowDataset(Dataset):
             wav_path, content_path, _, f0_path, sid_str = self.source.entries[index]
             sid = int(sid_str)
             c_mm = open_feature_mmap(content_path)
-            f0_mm = np.load(f0_path, mmap_mode="r", allow_pickle=False)
+            f0_mm = open_f0_mmap(f0_path)
             c_raw_total = int(c_mm.shape[0])
             f0_total = int(f0_mm.shape[0])
-            sf_file = sf.SoundFile(wav_path)
+            sf_file = open_audio_sf(wav_path)
             if sf_file.samplerate != self.sample_rate:
                 sf_file.close()
                 raise ValueError(

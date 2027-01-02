@@ -15,7 +15,8 @@ from torch.utils.data import Dataset
 
 from rvc.lib.algorithm.commons import upsample_content
 from rvc.lib.algorithm.energy import frame_energy
-from rvc.lib.feature_io import load_feature_npy
+from rvc.lib.audio_io import read_audio_sf
+from rvc.lib.feature_io import feature_exists, load_f0_npy, load_feature_npy
 from rvc.lib.paths import LOGS_DIR, MODELS_DIR, ROOT
 from rvc.rectified.aperiodicity import aperiodicity, aperiodicity_and_tension, tension
 from rvc.rectified.chouwagan import CONTRAST_SCALE, BandContrast
@@ -443,7 +444,7 @@ class RectifiedDataset(Dataset):
         return len(self.entries)
 
     def _audio(self, path):
-        data, sample_rate = sf.read(path, dtype="float32")
+        data, sample_rate = read_audio_sf(path, dtype="float32")
         audio = torch.from_numpy(data)
         if sample_rate != self.sample_rate:
             raise ValueError(
@@ -512,14 +513,14 @@ class RectifiedDataset(Dataset):
         """What ``features`` takes of clip ``index``: its audio, its pitch
         and content at ``FEATURE_RATE``, and its speaker."""
         wav_path, _, _, f0_path, sid = self.entries[index]
-        f0 = torch.from_numpy(np.load(f0_path, allow_pickle=False).astype(np.float32))
+        f0 = torch.from_numpy(load_f0_npy(f0_path))
         return self._audio(wav_path), f0, self.content(index), int(sid)
 
     def __getitem__(self, index):
         if self.mode == "flow":
             return self._flow_item(*self.source(index))
         wav_path, _, _, f0_path, _ = self.entries[index]
-        source_f0 = torch.from_numpy(np.load(f0_path, allow_pickle=False).astype(np.float32))
+        source_f0 = torch.from_numpy(load_f0_npy(f0_path))
         return self._vocoder_item(self._audio(wav_path), source_f0)
 
     def _vocoder_item(self, audio, f0):
@@ -763,12 +764,20 @@ class RectifiedDataset(Dataset):
         audio = self._audio(wav_path)
         if audio.shape[0] < 2 * self.sample_rate:
             return None
-        f0 = torch.from_numpy(np.load(f0_path, allow_pickle=False).astype(np.float32))
-        content = upsample_content(
-            torch.from_numpy(load_feature_npy(content_path)),
-            self.data["content_interpolation"],
-            factor=self.content_upsample,
-        )
+        f0 = torch.from_numpy(load_f0_npy(f0_path))
+        if feature_exists(content_path):
+            content = upsample_content(
+                torch.from_numpy(load_feature_npy(content_path)),
+                self.data["content_interpolation"],
+                factor=self.content_upsample,
+            )
+        elif self.mode == "vocoder":
+            # Extracted without an embedder: filelist.txt names content
+            # features that were skipped, and the vocoder preview only reads
+            # the mel, F0 and audio.
+            content = torch.zeros(f0.shape[0], self.content_channels)
+        else:
+            raise FileNotFoundError(content_path)
         max_frames = int(max_seconds * self.sample_rate) // self.hop
         return self._reference_item(audio, content, f0, sid, wav_path, max_frames)
 

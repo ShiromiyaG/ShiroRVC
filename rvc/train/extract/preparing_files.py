@@ -175,15 +175,16 @@ def generate_filelist(
             return {}
         return {_stem(name): name for name in os.listdir(directory)}
 
-    gt_wavs_by_stem = _by_stem(gt_wavs_dir)
+    from rvc.lib.audio_io import list_audio_files
+    from rvc.lib.feature_io import list_f0_files, list_feature_stems
+
+    gt_wavs_by_stem = list_audio_files(gt_wavs_dir)
     f0_by_stem = _by_stem(f0_dir)
-    f0nsf_by_stem = _by_stem(f0nsf_dir)
+    f0nsf_by_stem = list_f0_files(f0nsf_dir)
     # Without an embedder the features column names files that do not exist;
     # only the vocoder reads such a filelist, and it never opens them.
     use_embedder = embedder_model != NO_EMBEDDER
     if use_embedder:
-        from rvc.lib.feature_io import list_feature_stems
-
         feature_by_stem = {stem: f"{stem}.npy" for stem in list_feature_stems(feature_dir)}
     else:
         feature_by_stem = {stem: f"{stem}.npy" for stem in gt_wavs_by_stem}

@@ -401,6 +401,13 @@ _PREPROCESS_SETTINGS = [
         show_default=True,
         help="Both use SoXr. ffmpeg keeps ~850 Hz more top band (flat to 15.85 kHz at 32 kHz against librosa's 15.0) for ~3 ms more filter ringing; librosa is the gentler, shorter filter.",
     ),
+    click.option(
+        "--shard_audios",
+        type=click.BOOL,
+        default=False,
+        show_default=True,
+        help="Store preprocessed audio clips in sequential ~1 GiB binary shards inside sliced_audios/ instead of loose WAV/FLAC files.",
+    ),
 ]
 PREPROCESS_OWN = [
     *_PREPROCESS_SOURCE,
@@ -461,6 +468,13 @@ _EXTRACT_TAIL = [
         default="fp32",
         show_default=True,
         help="Precision the extracted embeddings are stored at. fp32 doubles the feature cache on disk but keeps the retrieval index free of a quantisation floor; fp16 halves it; int8 halves fp16 again via per-channel symmetric quantization (~0.99995 cosine similarity). Any of them can be read back without re-extracting.",
+    ),
+    click.option(
+        "--shard_features",
+        type=click.BOOL,
+        default=False,
+        show_default=True,
+        help="Store extracted embeddings and F0 pitch curves in sequential ~1 GiB binary shards instead of loose .npy files.",
     ),
 ]
 EXTRACT_OWN = [

@@ -946,16 +946,19 @@ def main():
     global gpus
 
     # The filelist, not ``sliced_audios``: a run may train on another run's slices.
+    from rvc.lib.audio_io import audio_exists, list_audio_files
+
     wavs = []
     if os.path.isfile(config.data.training_files):
         with open(config.data.training_files, encoding="utf-8") as filelist:
             for line in filelist:
                 path = line.split("|", 1)[0].strip()
-                if path and os.path.isfile(path):
+                if path and audio_exists(path):
                     wavs.append(path)
                     break
     if not wavs:
-        wavs = [wav for wav in glob.glob(os.path.join(experiment_dir, "sliced_audios", "*")) if wav.endswith((".wav", ".flac"))]
+        sliced_dir = os.path.join(experiment_dir, "sliced_audios")
+        wavs = [os.path.join(sliced_dir, fn) for fn in sorted(list_audio_files(sliced_dir).values())]
     if wavs:
         _, sr = load_wav_to_torch(wavs[0])
         if sr != sample_rate:

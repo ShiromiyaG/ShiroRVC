@@ -523,6 +523,12 @@ class RectifiedPage(Page):
             Field(_("Dataset format"), self.dataset_format, ""),
             Field(_("CPU threads"), self.cpu_threads, _("Also used by extraction.")),
         )
+        self.shard_audios = Toggle(
+            _("Store audios in shards"),
+            _("Pack sliced clips into sequential ~1 GiB shards instead of loose WAV/FLAC files."),
+            checked=False,
+        )
+        advanced.add(self.shard_audios)
         self.noise_reduction.toggled.connect(self.clean_strength.setEnabled)
         self.clean_strength.setEnabled(False)
 
@@ -545,6 +551,12 @@ class RectifiedPage(Page):
             Field(_("Mute samples"), self.include_mutes, _("Silent examples so the model can reproduce silence.")),
             Field(_("Feature precision"), self.feature_precision, _("fp16 halves disk size; int8 halves it again (per-channel).")),
         )
+        self.shard_features = Toggle(
+            _("Store features in shards"),
+            _("Pack extracted embeddings and F0 curves into sequential ~1 GiB shards instead of loose .npy files."),
+            checked=False,
+        )
+        card.add(self.shard_features)
         self.extract_button = progress_button(_("Run extraction"))
         self.extract_button.clicked.connect(self._extract)
         card.add(self.extract_button)
@@ -753,6 +765,7 @@ class RectifiedPage(Page):
                 "loading_resampling": self.resampling.text(),
                 "dataset_format": self.dataset_format.text(),
                 "rms_norm_db": self.rms_db.value(),
+                "shard_audios": self.shard_audios.isChecked(),
             },
             busy_text=_("Preprocessing dataset…"),
             buttons=[self.preprocess_button],
@@ -773,6 +786,7 @@ class RectifiedPage(Page):
                 "embedder_model": self.extract_embedder.text(),
                 "include_mutes": int(self.include_mutes.value()),
                 "feature_precision": self.feature_precision.text(),
+                "shard_features": self.shard_features.isChecked(),
             },
             busy_text=_("Extracting features…"),
             buttons=[self.extract_button],

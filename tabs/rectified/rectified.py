@@ -753,6 +753,12 @@ def _preprocess_tab(model_name, cpu_threads):
                 value=False,
                 interactive=True,
             )
+            shard_audios = gr.Checkbox(
+                label=_("Store audios in shards"),
+                info=_("Pack sliced audio clips into sequential ~1 GiB binary shards instead of loose WAV/FLAC files."),
+                value=False,
+                interactive=True,
+            )
         clean_strength = gr.Slider(
             minimum=0,
             maximum=1,
@@ -788,7 +794,7 @@ def _preprocess_tab(model_name, cpu_threads):
         inputs=[
             model_name, dataset_path, sample_rate, cpu_threads, cut_preprocess, process_effects,
             noise_reduction, clean_strength, chunk_len, overlap_len,
-            normalization_mode, loading_resampling, dataset_format, rms_norm_db,
+            normalization_mode, loading_resampling, dataset_format, rms_norm_db, shard_audios,
         ],
         outputs=[preprocess_output],
     )
@@ -848,6 +854,12 @@ def _extraction_tab(model_name, cpu_threads, gpu, vocoder_only=False):
                 value="fp32",
                 interactive=True,
             )
+        shard_features = gr.Checkbox(
+            label=_("Store features in shards"),
+            info=_("Pack extracted embeddings and F0 pitch curves into sequential ~1 GiB binary shards instead of loose .npy files."),
+            value=False,
+            interactive=True,
+        )
         extract_button = gr.Button(_("Extract Features"), variant="primary")
         extract_output = gr.Textbox(
             label=_("Output Information"),
@@ -859,16 +871,16 @@ def _extraction_tab(model_name, cpu_threads, gpu, vocoder_only=False):
 
     if vocoder_only:
         extract_button.click(
-            fn=lambda name, f0, threads, gpus, mutes: run_rectified_extract_script(
-                name, f0, threads, gpus, catalog.NO_EMBEDDER, mutes, "fp32"
+            fn=lambda name, f0, threads, gpus, mutes, sharded: run_rectified_extract_script(
+                name, f0, threads, gpus, catalog.NO_EMBEDDER, mutes, "fp32", sharded
             ),
-            inputs=[model_name, f0_method, cpu_threads, gpu, include_mutes],
+            inputs=[model_name, f0_method, cpu_threads, gpu, include_mutes, shard_features],
             outputs=[extract_output],
         )
     else:
         extract_button.click(
             fn=run_rectified_extract_script,
-            inputs=[model_name, f0_method, cpu_threads, gpu, embedder_model, include_mutes, feature_precision],
+            inputs=[model_name, f0_method, cpu_threads, gpu, embedder_model, include_mutes, feature_precision, shard_features],
             outputs=[extract_output],
         )
 

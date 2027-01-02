@@ -118,9 +118,9 @@ def _frame_energy_mask(audio_path, frames, feature_hop_16k=FEATURE_HOP_16K):
     never to drop them.
     """
     try:
-        import soundfile as sf
+        from rvc.lib.audio_io import read_audio_sf
 
-        audio, rate = sf.read(audio_path, dtype="float32", always_2d=False)
+        audio, rate = read_audio_sf(audio_path, dtype="float32", always_2d=False)
     except Exception:
         return None
     if audio.ndim == 2:
@@ -202,8 +202,10 @@ def _load_features(feature_dir, audio_dir, speaker_id=None, feature_hop_16k=FEAT
     dropped_silence = 0
     dropped_nonfinite = 0
 
+    from rvc.lib.audio_io import list_audio_files
     from rvc.lib.feature_io import list_feature_stems, load_feature_npy
 
+    audio_by_stem = list_audio_files(audio_dir) if audio_dir is not None else {}
     feature_names = sorted(f"{stem}.npy" for stem in list_feature_stems(feature_dir))
     for utt_id, name in enumerate(feature_names):
         if speaker_id is not None and speaker_of(name) != speaker_id:
@@ -218,14 +220,13 @@ def _load_features(feature_dir, audio_dir, speaker_id=None, feature_hop_16k=FEAT
 
         if audio_dir is not None:
             stem = os.path.splitext(name)[0]
-            for extension in (".wav", ".flac", ".ogg", ".mp3"):
-                candidate = os.path.join(audio_dir, stem + extension)
-                if os.path.exists(candidate):
-                    energy = _frame_energy_mask(candidate, array.shape[0], feature_hop_16k)
-                    if energy is not None:
-                        dropped_silence += int((keep & ~energy).sum())
-                        keep &= energy
-                    break
+            audio_name = audio_by_stem.get(stem)
+            if audio_name is not None:
+                candidate = os.path.join(audio_dir, audio_name)
+                energy = _frame_energy_mask(candidate, array.shape[0], feature_hop_16k)
+                if energy is not None:
+                    dropped_silence += int((keep & ~energy).sum())
+                    keep &= energy
 
         if not keep.any():
             continue

@@ -32,6 +32,7 @@ from rvc.lib.terminal import (
 
 install_rich_print()
 
+from rvc.lib.audio_io import audio_info, read_audio_sf, scan_audio_entries
 from rvc.lib.catalog import NO_EMBEDDER, embedder_family
 from rvc.lib.utils import (
     embedder_feature_dim,
@@ -162,7 +163,7 @@ def _read_raw_audio(source: str):
     """Read raw mono float32 audio and its native sample rate without resampling."""
     if is_noise_source(source):
         return noise_audio(source), 16000
-    audio, sr = sf.read(source, dtype="float32", always_2d=False)
+    audio, sr = read_audio_sf(source, dtype="float32", always_2d=False)
     if audio.ndim > 1:
         audio = audio.mean(axis=1, dtype=np.float32)
     return np.ascontiguousarray(audio.reshape(-1), dtype=np.float32), int(sr)
@@ -340,13 +341,13 @@ def _clip_length(source):
         # Synthesised, and every mute clip is the same length.
         return NOISE_SAMPLES
     try:
-        clip = sf.info(source)
+        frames, sr = audio_info(source)
     except Exception:
         return -1
     # The length after resampling, the same way ``load_audio_16k`` derives it:
     # bucketing on the source frame count would put a clip at the project rate
     # in the same batch as a mute whose count is already at 16 kHz.
-    return int(round(clip.frames * 16000 / clip.samplerate))
+    return int(round(frames * 16000 / sr))
 
 
 def scan_lengths(sources):
@@ -525,7 +526,10 @@ def _save_f0_npy(path: str, array: np.ndarray) -> None:
     np.save(path, array, allow_pickle=False)
 
 
-def process_files(files, f0_method, device, threads, lengths=None):
+def process_files(
+    files, f0_method, device, threads, lengths=None,
+    device_num=0, f0_shard_dir=None, skip_exists=False,
+):
     if device == "cpu":
         torch.set_num_threads(max(1, threads))
     fe = FeatureInput(f0_method=f0_method, device=device)
@@ -535,51 +539,78 @@ def process_files(files, f0_method, device, threads, lengths=None):
     resampler = _GPUResampler(device)
     use_gpu_resample = resampler.enabled and batched is not None
 
+    is_done = (lambda _info: False) if skip_exists else (lambda info: os.path.exists(info[2]))
     if lengths is None:
-        groups = _chunk_pending(files, lambda info: os.path.exists(info[2]), batch_size=BATCH_SIZE)
+        groups = _chunk_pending(files, is_done, batch_size=BATCH_SIZE)
     elif batched is not None:
-        groups = _varlen_groups(files, lengths, lambda info: os.path.exists(info[2]), batch_size=BATCH_SIZE)
+        groups = _varlen_groups(files, lengths, is_done, batch_size=BATCH_SIZE)
     else:
-        groups = _pending_groups(files, lengths, lambda info: os.path.exists(info[2]))
+        groups = _pending_groups(files, lengths, is_done)
     write_queue = deque()
+    f0_shard_queue = deque()
+    f0_shard_writer = (
+        F0ShardWriter(f0_shard_dir, worker_id=device_num) if f0_shard_dir else None
+    )
+    f0_shard_dir_abs = f0_shard_writer.f0_dir if f0_shard_writer is not None else ""
+    f0_shard_pool = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        if f0_shard_writer is not None
+        else None
+    )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=_WRITER_WORKERS) as writer, progress_task(
-        len(files), f"F0 {device}", leave=True
-    ) as (progress, task_id):
-        def submit_f0(path, arr):
-            write_queue.append(writer.submit(_save_f0_npy, path, arr))
-            _drain_writes(write_queue, _WRITE_QUEUE_MAX)
-
-        prefetch_workers = min(_MAX_PREFETCH_WORKERS, max(2, threads))
-        if use_gpu_resample:
-            for group, size, raw_items in _prefetched_raw(groups, prefetch_workers, resample_on_cpu=False):
-                if not group:
-                    progress.advance(task_id, size)
-                    continue
-                if raw_items is None:
-                    for info_item in group:
-                        fe.process_file(info_item, submit_save=submit_f0)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=_WRITER_WORKERS) as writer, progress_task(
+            len(files), f"F0 {device}", leave=True
+        ) as (progress, task_id):
+            def submit_f0(path, arr):
+                if (
+                    f0_shard_writer is not None
+                    and os.path.abspath(os.path.dirname(path)) == f0_shard_dir_abs
+                ):
+                    f0_shard_queue.append(
+                        f0_shard_pool.submit(f0_shard_writer.write, os.path.basename(path), arr)
+                    )
+                    _drain_writes(f0_shard_queue, _WRITE_QUEUE_MAX)
                 else:
-                    gpu_wavs = resampler.to_16k_tensors(raw_items)
-                    if len(group) == 1:
-                        fe.process_file(group[0], gpu_wavs[0], submit_save=submit_f0)
+                    write_queue.append(writer.submit(_save_f0_npy, path, arr))
+                    _drain_writes(write_queue, _WRITE_QUEUE_MAX)
+
+            prefetch_workers = min(_MAX_PREFETCH_WORKERS, max(2, threads))
+            if use_gpu_resample:
+                for group, size, raw_items in _prefetched_raw(groups, prefetch_workers, resample_on_cpu=False):
+                    if not group:
+                        progress.advance(task_id, size)
+                        continue
+                    if raw_items is None:
+                        for info_item in group:
+                            fe.process_file(info_item, submit_save=submit_f0)
                     else:
-                        fe.process_batch(batched, group, gpu_wavs, submit_save=submit_f0)
-                progress.advance(task_id, size)
-        else:
-            for group, size, audio in _prefetched(groups, prefetch_workers):
-                if batched is None or len(group) == 1 or audio is None:
-                    for index, info_item in enumerate(group):
-                        fe.process_file(
-                            info_item,
-                            None if audio is None else audio[index],
-                            submit_save=submit_f0,
-                        )
-                else:
-                    fe.process_batch(batched, group, audio, submit_save=submit_f0)
-                progress.advance(task_id, size)
+                        gpu_wavs = resampler.to_16k_tensors(raw_items)
+                        if len(group) == 1:
+                            fe.process_file(group[0], gpu_wavs[0], submit_save=submit_f0)
+                        else:
+                            fe.process_batch(batched, group, gpu_wavs, submit_save=submit_f0)
+                    progress.advance(task_id, size)
+            else:
+                for group, size, audio in _prefetched(groups, prefetch_workers):
+                    if batched is None or len(group) == 1 or audio is None:
+                        for index, info_item in enumerate(group):
+                            fe.process_file(
+                                info_item,
+                                None if audio is None else audio[index],
+                                submit_save=submit_f0,
+                            )
+                    else:
+                        fe.process_batch(batched, group, audio, submit_save=submit_f0)
+                    progress.advance(task_id, size)
 
-        _drain_writes(write_queue, 0)
+            _drain_writes(write_queue, 0)
+            _drain_writes(f0_shard_queue, 0)
+    finally:
+        if f0_shard_pool is not None:
+            f0_shard_pool.shutdown(wait=True)
+        if f0_shard_writer is not None:
+            f0_shard_writer.close()
 
 
 def _lengths_for(files, lengths):
@@ -589,7 +620,10 @@ def _lengths_for(files, lengths):
     return {info[0]: lengths[info[0]] for info in files if info[0] in lengths}
 
 
-def run_pitch_extraction(files, devices, f0_method, threads, lengths=None):
+def run_pitch_extraction(
+    files, devices, f0_method, threads, lengths=None,
+    exp_dir=None, shard_features=False, skip_exists=False,
+):
     if f0_method in ("swiftf0", "hybrid"):
         from rvc.lib.predictors.swiftf0 import ensure_swiftf0_model
 
@@ -613,26 +647,35 @@ def run_pitch_extraction(files, devices, f0_method, threads, lengths=None):
         worker_threads = max(1, threads // n_workers)
         devices_desc = ", ".join(devices)
 
+    f0_shard_dir = os.path.join(exp_dir, "f0_voiced") if (exp_dir and shard_features) else None
+    mode_tag = f"{f0_method}, sharded" if f0_shard_dir else f0_method
     info(
-        f"Pitch extraction: {f0_method}, {threads} threads on {devices_desc}.",
+        f"Pitch extraction: {mode_tag}, {threads} threads on {devices_desc}.",
         tag="[EXTRACT]",
     )
     start_time = time.time()
 
-    with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as executor:
-        tasks = [
-            executor.submit(
-                process_files,
-                files[i :: n_workers],
-                f0_method,
-                worker_devices[i],
-                worker_threads,
-                _lengths_for(files[i :: n_workers], lengths),
-            )
-            for i in range(n_workers)
-        ]
-        for task in concurrent.futures.as_completed(tasks):
-            task.result()
+    try:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as executor:
+            tasks = [
+                executor.submit(
+                    process_files,
+                    files[i :: n_workers],
+                    f0_method,
+                    worker_devices[i],
+                    worker_threads,
+                    _lengths_for(files[i :: n_workers], lengths),
+                    i,
+                    f0_shard_dir,
+                    skip_exists,
+                )
+                for i in range(n_workers)
+            ]
+            for task in concurrent.futures.as_completed(tasks):
+                task.result()
+    finally:
+        if f0_shard_dir:
+            consolidate_f0_shards(f0_shard_dir)
 
     success(
         f"Pitch extraction finished in {time.time() - start_time:.2f}s.",
@@ -643,9 +686,12 @@ def run_pitch_extraction(files, devices, f0_method, threads, lengths=None):
 from rvc.lib.feature_io import (
     INT8_CALIBRATION_CLIPS,
     ExtractedShardWriter,
+    F0ShardWriter,
     coarse_f0,
     compute_channel_scale,
+    consolidate_f0_shards,
     consolidate_feature_shards,
+    list_f0_files,
     list_feature_stems,
     save_channel_scale,
     save_feature_npy,
@@ -762,7 +808,7 @@ def process_file_embedding(
     queue_mult = 4 if is_kotovec else 2
     write_queue = deque()
     shard_queue = deque()
-    use_shards = bool(is_kotovec and shard_dir)
+    use_shards = bool(shard_dir)
     shard_writer = (
         ExtractedShardWriter(
             shard_dir,
@@ -906,12 +952,12 @@ def process_file_embedding(
 def run_embedding_extraction(
     files, devices, embedder_model, threads,
     feature_precision="fp32", lengths=None, exp_dir=None, int8_scale=None,
-    skip_exists=False,
+    skip_exists=False, shard_features=False,
 ):
     if feature_precision == "int8" and int8_scale is None:
         int8_scale = _resolve_int8_scale(files, embedder_model, devices[0], threads, exp_dir)
 
-    shard_dir = os.path.join(exp_dir, "extracted") if (exp_dir and embedder_model == "kotovec") else None
+    shard_dir = os.path.join(exp_dir, "extracted") if (exp_dir and shard_features) else None
     devices_str = ", ".join(devices)
     mode_tag = f"{feature_precision}, sharded" if shard_dir else feature_precision
     info(
@@ -952,13 +998,13 @@ def run_embedding_extraction(
 def process_unified(
     files, f0_method, embedder_model, device, n_threads,
     feature_precision="fp32", lengths=None, int8_scale=None,
-    device_num=0, shard_dir=None, skip_exists=False,
+    device_num=0, shard_dir=None, skip_exists=False, f0_shard_dir=None,
 ):
     """Single-pass F0 + Embedding extraction on one device.
 
     Decodes each audio file once, resamples 48k -> 16k once on GPU, runs both
     pitch and embedding extraction on the same 16 kHz tensors, and writes both
-    outputs asynchronously (direct sequential shards for KotoVec).
+    outputs asynchronously (direct sequential shards when enabled).
     """
     if device == "cpu":
         torch.set_num_threads(max(1, n_threads))
@@ -978,7 +1024,8 @@ def process_unified(
     queue_mult = 4 if is_kotovec else 2
     write_queue = deque()
     shard_queue = deque()
-    use_shards = bool(is_kotovec and shard_dir)
+    f0_shard_queue = deque()
+    use_shards = bool(shard_dir)
     shard_writer = (
         ExtractedShardWriter(
             shard_dir,
@@ -995,14 +1042,32 @@ def process_unified(
         if shard_writer is not None
         else None
     )
+    f0_shard_writer = (
+        F0ShardWriter(f0_shard_dir, worker_id=device_num) if f0_shard_dir else None
+    )
+    f0_shard_dir_abs = f0_shard_writer.f0_dir if f0_shard_writer is not None else ""
+    f0_shard_pool = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        if f0_shard_writer is not None
+        else None
+    )
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=_WRITER_WORKERS) as writer, progress_task(
             len(files), f"F0 + Features {device}", leave=True
         ) as (progress, task_id):
             def submit_f0(path, arr):
-                write_queue.append(writer.submit(_save_f0_npy, path, arr))
-                _drain_writes(write_queue, write_limit)
+                if (
+                    f0_shard_writer is not None
+                    and os.path.abspath(os.path.dirname(path)) == f0_shard_dir_abs
+                ):
+                    f0_shard_queue.append(
+                        f0_shard_pool.submit(f0_shard_writer.write, os.path.basename(path), arr)
+                    )
+                    _drain_writes(f0_shard_queue, write_limit)
+                else:
+                    write_queue.append(writer.submit(_save_f0_npy, path, arr))
+                    _drain_writes(write_queue, write_limit)
 
             def submit_emb(file_info, feats_out):
                 source, _, _, out_file_path = file_info
@@ -1121,17 +1186,22 @@ def process_unified(
 
             _drain_writes(write_queue, 0)
             _drain_writes(shard_queue, 0)
+            _drain_writes(f0_shard_queue, 0)
     finally:
         if shard_pool is not None:
             shard_pool.shutdown(wait=True)
         if shard_writer is not None:
             shard_writer.close()
+        if f0_shard_pool is not None:
+            f0_shard_pool.shutdown(wait=True)
+        if f0_shard_writer is not None:
+            f0_shard_writer.close()
 
 
 def run_unified_extraction(
     files, devices, f0_method, embedder_model, threads,
     feature_precision="fp32", lengths=None, exp_dir=None, int8_scale=None,
-    skip_exists=False,
+    skip_exists=False, shard_features=False,
 ):
     if f0_method in ("swiftf0", "hybrid"):
         from rvc.lib.predictors.swiftf0 import ensure_swiftf0_model
@@ -1145,7 +1215,8 @@ def run_unified_extraction(
     if feature_precision == "int8" and int8_scale is None:
         int8_scale = _resolve_int8_scale(files, embedder_model, devices[0], threads, exp_dir)
 
-    shard_dir = os.path.join(exp_dir, "extracted") if (exp_dir and embedder_model == "kotovec") else None
+    shard_dir = os.path.join(exp_dir, "extracted") if (exp_dir and shard_features) else None
+    f0_shard_dir = os.path.join(exp_dir, "f0_voiced") if (exp_dir and shard_features) else None
     devices_str = ", ".join(devices)
     mode_tag = f"{feature_precision}, sharded" if shard_dir else feature_precision
     info(
@@ -1170,6 +1241,7 @@ def run_unified_extraction(
                     i,
                     shard_dir,
                     skip_exists,
+                    f0_shard_dir,
                 )
                 for i in range(len(devices))
             ]
@@ -1178,6 +1250,8 @@ def run_unified_extraction(
     finally:
         if shard_dir:
             consolidate_feature_shards(shard_dir)
+        if f0_shard_dir:
+            consolidate_f0_shards(f0_shard_dir)
 
     success(
         f"Unified extraction finished in {time.time() - start_time:.2f}s.",
@@ -1202,6 +1276,11 @@ if __name__ == "__main__":
     embedder_model = sys.argv[7]
     include_mutes = int(sys.argv[8]) if len(sys.argv) > 8 else 5
     feature_precision = sys.argv[9] if len(sys.argv) > 9 else "fp32"
+    shard_features = (
+        str(sys.argv[10]).strip().lower() in ("1", "true", "yes", "on")
+        if len(sys.argv) > 10
+        else False
+    )
     if feature_precision not in FEATURE_PRECISIONS:
         warning(
             f"Unknown feature precision {feature_precision!r}; using fp32.",
@@ -1245,17 +1324,16 @@ if __name__ == "__main__":
     with open(file_path, "w") as f:
         json.dump(data, f, indent=4)
 
-    # Single os.scandir pass avoids ~2x per-file stat syscalls on huge corpora.
+    # Single scan pass supports both loose audio files and sharded ``sliced_audios/``.
     # For KotoVec, preserve sequential on-disk directory order and sort by size
     # only inside local windows so HDD/DRAM-less SSD reads stay sequential.
-    with os.scandir(wav_path) as it:
-        scanned = [(entry.path, entry.name, entry.stat().st_size) for entry in it if entry.is_file()]
+    scanned = scan_audio_entries(wav_path)
     if embedder_model == "kotovec":
         scanned = _windowed_size_order(scanned)
     else:
         scanned.sort(key=lambda item: item[2], reverse=True)
 
-    existing_f0 = set(os.listdir(f0_voiced_dir))
+    existing_f0 = set(list_f0_files(f0_voiced_dir).values())
     existing_ext = {f"{stem}.npy" for stem in list_feature_stems(extracted_dir)} if use_embedder else set()
 
     files = []
@@ -1340,16 +1418,35 @@ if __name__ == "__main__":
                 lengths,
                 exp_dir=exp_dir,
                 skip_exists=True,
+                shard_features=shard_features,
             )
         elif not pitch_only and not embed_only:
             info("Pitch and features already extracted for every clip.", tag="[EXTRACT]")
 
         if pitch_only:
-            run_pitch_extraction(pitch_only, devices, f0_method, num_processes, lengths)
+            run_pitch_extraction(
+                pitch_only,
+                devices,
+                f0_method,
+                num_processes,
+                lengths,
+                exp_dir=exp_dir,
+                shard_features=shard_features,
+                skip_exists=True,
+            )
         embed_pending = embed_only
     else:
         if pitch_pending:
-            run_pitch_extraction(pitch_pending, devices, f0_method, num_processes, lengths)
+            run_pitch_extraction(
+                pitch_pending,
+                devices,
+                f0_method,
+                num_processes,
+                lengths,
+                exp_dir=exp_dir,
+                shard_features=shard_features,
+                skip_exists=True,
+            )
         else:
             info("Pitch already extracted for every clip.", tag="[EXTRACT]")
 
@@ -1371,6 +1468,7 @@ if __name__ == "__main__":
             exp_dir=exp_dir,
             int8_scale=int8_scale,
             skip_exists=True,
+            shard_features=shard_features,
         )
     else:
         info("Features already extracted for every clip.", tag="[EXTRACT]")
